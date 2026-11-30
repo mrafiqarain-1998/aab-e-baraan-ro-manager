@@ -1,12 +1,16 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -17,7 +21,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -28,16 +34,27 @@ import com.example.model.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.example.ui.components.AdminSeenEyeBadge
+import com.example.ui.components.AiAlertDetailDialog
+import com.example.ui.components.BulkDeleteConfirmationDialog
+import com.example.ui.components.CardSelectionIndicator
 import com.example.ui.components.CompactDropdownField
 import com.example.ui.components.CompactFormTextField
 import com.example.ui.components.EditMetadataBadge
 import com.example.ui.components.EditableDateField
+import com.example.ui.components.EditedItemBadge
 import com.example.ui.components.FromToDateRangeDialog
+import com.example.ui.components.InlineAiRowIndicators
 import com.example.ui.components.MobileFormDialog
+import com.example.ui.components.MultiSelectActionBar
 import com.example.ui.components.NewItemBadge
 import com.example.ui.components.PdfPreviewDialog
 import com.example.ui.components.PdfPreviewRequest
+import com.example.ui.components.QuickActionOption
+import com.example.ui.components.SwipeableTransactionCard
+import com.example.ui.components.TransactionQuickActionSheet
 import com.example.ui.components.TransactionViewersDialog
+import com.example.ui.components.aiAuditCardBorder
+import com.example.ui.components.aiAuditCardContainerColor
 import com.example.ui.components.formatDateAndExactTime
 import com.example.ui.theme.*
 import com.example.util.PdfGenerator
@@ -82,16 +99,29 @@ private val STANDARD_EXPENSE_CATEGORIES: List<ExpenseCategory> = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExpensesScreen(
-    viewModel: WaterPlantViewModel
+    viewModel: WaterPlantViewModel,
+    tabReselectCounter: Int = 0
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(tabReselectCounter) {
+        if (tabReselectCounter > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val currentUser by viewModel.currentUser.collectAsState()
+    val userAccounts by viewModel.userAccounts.collectAsState()
     val seenRecordKeys by viewModel.seenRecordKeys.collectAsState()
+    val transactionViews by viewModel.transactionViews.collectAsState()
     val expenses by viewModel.expenses.collectAsState()
     val categories by viewModel.expenseCategories.collectAsState()
     val factoryMaterials by viewModel.factoryMaterials.collectAsState()
     val bottleSizes by viewModel.bottleSizes.collectAsState()
     val plantWorkers by viewModel.plantWorkers.collectAsState()
+    val aiSettings by viewModel.aiSettings.collectAsState()
+    val gestureSettings by viewModel.gestureSettings.collectAsState()
+    val allAiAlerts by viewModel.allAiAlerts.collectAsState()
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showNewCategoryDialog by remember { mutableStateOf(false) }
@@ -99,6 +129,24 @@ fun ExpensesScreen(
     var expenseToDelete by remember { mutableStateOf<Expense?>(null) }
     var expenseToEdit by remember { mutableStateOf<Expense?>(null) }
     var previewPdfRequest by remember { mutableStateOf<PdfPreviewRequest?>(null) }
+    var activeAiAlert by remember { mutableStateOf<AiAlertItem?>(null) }
+    var quickActionExpense by remember { mutableStateOf<Expense?>(null) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedExpenseIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkDeleteDialog by remember { mutableStateOf(false) }
+
+    val eligibleExpenseViewersCount = remember(userAccounts) {
+        userAccounts.count { acc ->
+            if (!acc.active) return@count false
+            if (acc.isSuperAdmin || acc.role == UserRole.ADMIN) return@count true
+            val effectivePerms = if (!acc.hasExplicitPermissions && acc.permissions.isEmpty()) {
+                PermissionDefaults.defaultPermissionsForRole(acc.role)
+            } else {
+                acc.permissions
+            }
+            PermissionAction.VIEW.name in effectivePerms[AppModule.EXPENSES.name].orEmpty()
+        }
+    }
 
     // Period Filter State — defaults to Today automatically
     var selectedPeriod by remember { mutableStateOf(ExpensePeriod.TODAY) }
@@ -757,12 +805,96 @@ fun ExpensesScreen(
             }
         }
 
-        // Expense Items List (Compact high-density list-wise view)
+        // Expense Items List (Compact high-density list-wise view with Swipe + Long-Press + Multi-Select)
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
+            if (isSelectionMode) {
+                item(key = "expense_multiselect_bar") {
+                    val approvableCount = remember(selectedExpenseIds, filteredExpenses) {
+                        filteredExpenses.count { it.id in selectedExpenseIds && !it.isAcknowledged }
+                    }
+                    MultiSelectActionBar(
+                        visible = isSelectionMode,
+                        selectedCount = selectedExpenseIds.size,
+                        totalCount = filteredExpenses.size,
+                        canApprove = canApproveExpense,
+                        approvableCount = approvableCount,
+                        canDelete = canDeleteExpense,
+                        onToggleSelectAll = {
+                            val allIds = filteredExpenses.map { it.id }.toSet()
+                            selectedExpenseIds = if (selectedExpenseIds.size >= allIds.size && allIds.isNotEmpty()) emptySet() else allIds
+                        },
+                        onApproveSelected = {
+                            viewModel.approveExpensesBulk(selectedExpenseIds)
+                            selectedExpenseIds = emptySet()
+                            isSelectionMode = false
+                        },
+                        onDeleteSelected = {
+                            if (selectedExpenseIds.isNotEmpty()) {
+                                showBulkDeleteDialog = true
+                            }
+                        },
+                        onClearSelection = {
+                            selectedExpenseIds = emptySet()
+                            isSelectionMode = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            } else if (filteredExpenses.isNotEmpty()) {
+                item(key = "expense_list_header_strip") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp, vertical = 1.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${filteredExpenses.size} Vouchers • Hold for actions • Swipe",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (canApproveExpense || canDeleteExpense) {
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = Color.White,
+                                border = BorderStroke(0.8.dp, BorderLight),
+                                modifier = Modifier
+                                    .clickable { isSelectionMode = true }
+                                    .testTag("expense_multiselect_toggle_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Checklist,
+                                        contentDescription = "Select Multiple Expenses",
+                                        tint = WaterNavyPrimary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Select",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = WaterNavyPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (filteredExpenses.isEmpty()) {
                 item {
                     Surface(
@@ -803,46 +935,253 @@ fun ExpensesScreen(
                         seenKeys = seenRecordKeys,
                         user = currentUser
                     )
-                    ExpenseItemCard(
-                        expense = exp,
-                        isAdmin = isAdmin,
-                        isNew = isNewExpense,
-                        onDismissNew = { viewModel.markRecordSeen("expense", exp.id) },
-                        onOpenDetail = {
-                            viewModel.markRecordSeen("expense", exp.id)
-                            selectedExpenseForDetail = exp
-                        },
-                        onSharePdf = {
-                            viewModel.markRecordSeen("expense", exp.id)
-                            shareExpensePdf(exp)
-                        },
-                        onAcknowledge = {
-                            viewModel.markRecordSeen("expense", exp.id)
-                            viewModel.acknowledgeExpense(exp.id)
-                        },
-                        onEdit = {
-                            viewModel.markRecordSeen("expense", exp.id)
-                            expenseToEdit = exp
-                        },
-                        onDelete = {
-                            viewModel.markRecordSeen("expense", exp.id)
-                            expenseToDelete = exp
-                        }
+                    val isEditedExpense = viewModel.isRecordEditedUnseenForCurrentUser(
+                        type = "expense",
+                        recordId = exp.id,
+                        lastEditedAt = exp.lastEditedAt,
+                        lastEditedByUid = exp.lastEditedByUid,
+                        lastEditedByName = exp.lastEditedBy,
+                        seenKeys = seenRecordKeys,
+                        user = currentUser
                     )
+                    val expAiAlerts = remember(allAiAlerts, exp.id) {
+                        allAiAlerts.filter { it.targetType == AiTargetType.EXPENSE && it.targetId == exp.id }
+                    }
+                    val isSelectedRow = exp.id in selectedExpenseIds
+
+                    fun canRunExpenseSwipe(action: SwipeShortcutAction): Boolean = when (action) {
+                        SwipeShortcutAction.NONE -> false
+                        SwipeShortcutAction.APPROVE -> canApproveExpense && !exp.isAcknowledged
+                        SwipeShortcutAction.EDIT -> canEditExpense
+                        SwipeShortcutAction.PAY_NOW -> false
+                        SwipeShortcutAction.SHARE_PDF -> true
+                        SwipeShortcutAction.VIEW_DETAIL -> true
+                        SwipeShortcutAction.DELETE -> canDeleteExpense
+                    }
+
+                    fun runExpenseSwipe(action: SwipeShortcutAction) {
+                        viewModel.markRecordSeen("expense", exp.id, exp.lastEditedAt)
+                        when (action) {
+                            SwipeShortcutAction.NONE, SwipeShortcutAction.PAY_NOW -> Unit
+                            SwipeShortcutAction.APPROVE -> if (!exp.isAcknowledged) viewModel.acknowledgeExpense(exp.id)
+                            SwipeShortcutAction.EDIT -> expenseToEdit = exp
+                            SwipeShortcutAction.SHARE_PDF -> shareExpensePdf(exp)
+                            SwipeShortcutAction.VIEW_DETAIL -> selectedExpenseForDetail = exp
+                            SwipeShortcutAction.DELETE -> expenseToDelete = exp
+                        }
+                    }
+
+                    SwipeableTransactionCard(
+                        itemKey = exp.id,
+                        isSelectionMode = isSelectionMode,
+                        rightAction = gestureSettings.expenseSwipeRight,
+                        leftAction = gestureSettings.expenseSwipeLeft,
+                        canExecuteRight = canRunExpenseSwipe(gestureSettings.expenseSwipeRight),
+                        canExecuteLeft = canRunExpenseSwipe(gestureSettings.expenseSwipeLeft),
+                        hapticEnabled = gestureSettings.hapticFeedbackEnabled,
+                        onSwipeRight = { runExpenseSwipe(gestureSettings.expenseSwipeRight) },
+                        onSwipeLeft = { runExpenseSwipe(gestureSettings.expenseSwipeLeft) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        ExpenseItemCard(
+                            expense = exp,
+                            isAdmin = isAdmin,
+                            isNew = isNewExpense,
+                            isEdited = isEditedExpense,
+                            isSelectionMode = isSelectionMode,
+                            isSelected = isSelectedRow,
+                            aiAlerts = expAiAlerts,
+                            aiSettings = aiSettings,
+                            onOpenAiAlert = { activeAiAlert = it },
+                            onDismissNew = { viewModel.markRecordSeen("expense", exp.id, exp.lastEditedAt) },
+                            onDismissEdited = { viewModel.markRecordEditSeen("expense", exp.id, exp.lastEditedAt) },
+                            onOpenDetail = {
+                                if (isSelectionMode) {
+                                    selectedExpenseIds = if (isSelectedRow) {
+                                        selectedExpenseIds - exp.id
+                                    } else {
+                                        selectedExpenseIds + exp.id
+                                    }
+                                    if (gestureSettings.hapticFeedbackEnabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                } else {
+                                    viewModel.markRecordSeen("expense", exp.id, exp.lastEditedAt)
+                                    selectedExpenseForDetail = exp
+                                }
+                            },
+                            onLongClick = {
+                                if (gestureSettings.hapticFeedbackEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                if (isSelectionMode) {
+                                    selectedExpenseIds = if (isSelectedRow) {
+                                        selectedExpenseIds - exp.id
+                                    } else {
+                                        selectedExpenseIds + exp.id
+                                    }
+                                } else {
+                                    quickActionExpense = exp
+                                }
+                            },
+                            onSharePdf = {
+                                viewModel.markRecordSeen("expense", exp.id, exp.lastEditedAt)
+                                shareExpensePdf(exp)
+                            },
+                            onAcknowledge = {
+                                viewModel.markRecordSeen("expense", exp.id, exp.lastEditedAt)
+                                viewModel.acknowledgeExpense(exp.id)
+                            },
+                            onEdit = {
+                                viewModel.markRecordSeen("expense", exp.id, exp.lastEditedAt)
+                                expenseToEdit = exp
+                            },
+                            onDelete = {
+                                viewModel.markRecordSeen("expense", exp.id, exp.lastEditedAt)
+                                expenseToDelete = exp
+                            }
+                        )
+                    }
                 }
             }
         }
+    }
+
+    // LONG-PRESS QUICK ACTION BOTTOM SHEET FOR EXPENSE
+    quickActionExpense?.let { qaExp ->
+        val qaTime = formatDateAndExactTime(qaExp.date, qaExp.createdAt)
+        TransactionQuickActionSheet(
+            voucherBadge = qaExp.voucherNumber.ifBlank { qaExp.expenseType.name },
+            title = qaExp.description.ifBlank { qaExp.categoryName },
+            subtitle = "$qaTime • ${qaExp.categoryName} • ${qaExp.expenseType.name}",
+            amountText = "Rs. ${qaExp.amount.toInt()}",
+            amountColor = ErrorRed,
+            actions = listOf(
+                QuickActionOption(
+                    id = "expense_view",
+                    label = "View Details",
+                    urduLabel = "مکمل تفصیل",
+                    icon = Icons.Default.Visibility,
+                    containerColor = WaterSkyLight.copy(alpha = 0.7f),
+                    contentColor = WaterNavyPrimary,
+                    onClick = {
+                        viewModel.markRecordSeen("expense", qaExp.id, qaExp.lastEditedAt)
+                        selectedExpenseForDetail = qaExp
+                    }
+                ),
+                QuickActionOption(
+                    id = "expense_approve",
+                    label = "Verify / Approve",
+                    urduLabel = "تصدیق کریں",
+                    icon = Icons.Default.CheckCircle,
+                    containerColor = SuccessGreenLight,
+                    contentColor = SuccessGreen,
+                    enabled = canApproveExpense && !qaExp.isAcknowledged,
+                    onClick = {
+                        viewModel.markRecordSeen("expense", qaExp.id, qaExp.lastEditedAt)
+                        viewModel.acknowledgeExpense(qaExp.id)
+                    }
+                ),
+                QuickActionOption(
+                    id = "expense_edit",
+                    label = "Edit Expense",
+                    urduLabel = "ایڈٹ کریں",
+                    icon = Icons.Default.Edit,
+                    containerColor = Color(0xFFEFF6FF),
+                    contentColor = WaterNavyPrimary,
+                    enabled = canEditExpense,
+                    onClick = {
+                        viewModel.markRecordSeen("expense", qaExp.id, qaExp.lastEditedAt)
+                        expenseToEdit = qaExp
+                    }
+                ),
+                QuickActionOption(
+                    id = "expense_pdf",
+                    label = "Share PDF",
+                    urduLabel = "واؤچر PDF",
+                    icon = Icons.Default.PictureAsPdf,
+                    containerColor = Color(0xFFEEF2FF),
+                    contentColor = Color(0xFF4338CA),
+                    onClick = {
+                        viewModel.markRecordSeen("expense", qaExp.id, qaExp.lastEditedAt)
+                        shareExpensePdf(qaExp)
+                    }
+                ),
+                QuickActionOption(
+                    id = "expense_multiselect",
+                    label = "Select Multiple",
+                    urduLabel = "متعدد منتخب کریں",
+                    icon = Icons.Default.Checklist,
+                    containerColor = Color(0xFFF1F5F9),
+                    contentColor = WaterNavyDark,
+                    enabled = canApproveExpense || canDeleteExpense,
+                    onClick = {
+                        isSelectionMode = true
+                        selectedExpenseIds = selectedExpenseIds + qaExp.id
+                    }
+                ),
+                QuickActionOption(
+                    id = "expense_delete",
+                    label = "Delete",
+                    urduLabel = "ڈیلیٹ کریں",
+                    icon = Icons.Default.DeleteOutline,
+                    containerColor = ErrorRedLight,
+                    contentColor = ErrorRed,
+                    enabled = canDeleteExpense,
+                    onClick = {
+                        viewModel.markRecordSeen("expense", qaExp.id, qaExp.lastEditedAt)
+                        expenseToDelete = qaExp
+                    }
+                )
+            ),
+            onDismiss = { quickActionExpense = null }
+        )
+    }
+
+    if (showBulkDeleteDialog) {
+        val bulkExpTotal = remember(selectedExpenseIds, expenses) {
+            expenses.filter { it.id in selectedExpenseIds }.sumOf { it.amount }
+        }
+        BulkDeleteConfirmationDialog(
+            entityLabel = "Expenses",
+            count = selectedExpenseIds.size,
+            totalAmount = bulkExpTotal,
+            onConfirm = {
+                viewModel.deleteExpensesBulk(selectedExpenseIds)
+                selectedExpenseIds = emptySet()
+                isSelectionMode = false
+                showBulkDeleteDialog = false
+            },
+            onDismiss = { showBulkDeleteDialog = false }
+        )
+    }
+
+    if (activeAiAlert != null) {
+        AiAlertDetailDialog(
+            alert = activeAiAlert!!,
+            settings = aiSettings,
+            onToggleLanguage = { viewModel.toggleAiLanguage() },
+            onApplyFix = { alert -> viewModel.applyAiAlertFix(alert) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onDismiss = { activeAiAlert = null }
+        )
     }
 
     // Expense Detail Dialog (with Granular Edit/Delete/Verify Actions, Seen Status & Share PDF)
     if (selectedExpenseForDetail != null) {
         val currentExp = expenses.find { it.id == selectedExpenseForDetail!!.id } ?: selectedExpenseForDetail!!
         val isAdminUser = currentUser.role == UserRole.ADMIN || currentUser.isSuperAdmin
-        LaunchedEffect(currentExp.id) {
+        LaunchedEffect(currentExp.id, currentUser.id, currentUser.uid) {
             viewModel.recordTransactionViewed("expense", currentExp.id)
+        }
+        val mergedExpenseViewers = remember(currentExp.id, currentExp.viewedBy, transactionViews) {
+            viewModel.getMergedViewersForTransaction("expense", currentExp.id, currentExp.viewedBy, transactionViews)
         }
         ExpenseDetailDialog(
             expense = currentExp,
+            mergedViewedBy = mergedExpenseViewers,
+            allUsers = userAccounts,
+            totalEligibleUsers = eligibleExpenseViewersCount,
             isAdmin = isAdminUser,
             canEdit = canEditExpense,
             canDelete = canDeleteExpense,
@@ -1149,13 +1488,22 @@ fun ExpenseDateSectionHeader(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ExpenseItemCard(
     expense: Expense,
     isAdmin: Boolean,
     isNew: Boolean = false,
+    isEdited: Boolean = false,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    aiAlerts: List<AiAlertItem> = emptyList(),
+    aiSettings: AiSettings = AiSettings(),
+    onOpenAiAlert: (AiAlertItem) -> Unit = {},
     onDismissNew: () -> Unit = {},
+    onDismissEdited: () -> Unit = {},
     onOpenDetail: () -> Unit = {},
+    onLongClick: () -> Unit = {},
     onSharePdf: () -> Unit = {},
     onAcknowledge: () -> Unit,
     onEdit: () -> Unit = {},
@@ -1163,21 +1511,43 @@ fun ExpenseItemCard(
 ) {
     val sourceLabel = if (expense.paymentSource == PaymentSource.PAY_FROM_INVESTMENT) "Investment" else "From Sale"
     val modeLabel = if (expense.paymentMethod.isCash) "Cash" else "Online"
+    val baseBorder = if (isSelected) BorderStroke(1.8.dp, WaterNavyPrimary) else BorderStroke(0.6.dp, BorderLight.copy(alpha = 0.8f))
+    val baseBg = if (isSelected) WaterSkyLight.copy(alpha = 0.65f) else Color.White
 
     Card(
-        shape = RoundedCornerShape(9.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(10.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) baseBg else aiAuditCardContainerColor(aiAlerts, aiSettings, baseBg)
+        ),
+        border = if (isSelected) baseBorder else aiAuditCardBorder(aiAlerts, aiSettings, baseBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 2.5.dp else 1.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onOpenDetail() }
+            .clip(RoundedCornerShape(10.dp))
+            .combinedClickable(
+                onClick = onOpenDetail,
+                onLongClick = onLongClick
+            )
             .testTag("expense_card_${expense.id}")
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Row 1: NEW Badge (for other users) + Type + Category + Source + Amount
+            if (aiSettings.enabled && aiAlerts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    InlineAiRowIndicators(
+                        alerts = aiAlerts,
+                        settings = aiSettings,
+                        onOpenAlert = onOpenAiAlert
+                    )
+                }
+            }
+            // Row 1: Selection Check + NEW/EDITED Badge + Type + Category + Source + Amount
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1188,10 +1558,20 @@ fun ExpenseItemCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    CardSelectionIndicator(
+                        isSelectionMode = isSelectionMode,
+                        isSelected = isSelected
+                    )
                     if (isNew) {
                         NewItemBadge(
                             onClick = onDismissNew,
                             modifier = Modifier.testTag("new_expense_badge_${expense.id}")
+                        )
+                    }
+                    if (isEdited) {
+                        EditedItemBadge(
+                            onClick = onDismissEdited,
+                            modifier = Modifier.testTag("edited_expense_badge_${expense.id}")
                         )
                     }
 
@@ -1407,6 +1787,9 @@ fun ExpenseItemCard(
 @Composable
 fun ExpenseDetailDialog(
     expense: Expense,
+    mergedViewedBy: List<RecordViewEntry> = expense.viewedBy,
+    allUsers: List<UserAccount> = emptyList(),
+    totalEligibleUsers: Int = 0,
     isAdmin: Boolean = false,
     canEdit: Boolean,
     canDelete: Boolean,
@@ -1425,7 +1808,9 @@ fun ExpenseDetailDialog(
     if (showExpenseViewers && isAdmin) {
         TransactionViewersDialog(
             title = "Expense #${expense.voucherNumber} • Rs. ${expense.amount.toInt()}",
-            viewedBy = expense.viewedBy,
+            viewedBy = mergedViewedBy,
+            allUsers = allUsers,
+            requiredModule = AppModule.EXPENSES,
             onDismiss = { showExpenseViewers = false }
         )
     }
@@ -1511,7 +1896,8 @@ fun ExpenseDetailDialog(
                 ) {
                     if (isAdmin) {
                         AdminSeenEyeBadge(
-                            viewedBy = expense.viewedBy,
+                            viewedBy = mergedViewedBy,
+                            totalEligibleUsers = totalEligibleUsers,
                             onClick = { showExpenseViewers = true }
                         )
                     }
@@ -1655,7 +2041,9 @@ fun ExpenseDetailDialog(
         EditMetadataBadge(
             lastEditedAt = expense.lastEditedAt,
             lastEditedBy = expense.lastEditedBy,
-            lastEditNote = expense.lastEditNote
+            lastEditNote = expense.lastEditNote,
+            editHistory = expense.editHistory,
+            recordTitle = "${expense.voucherNumber} • ${expense.categoryName}"
         )
 
         if (!expense.isAcknowledged && canApprove) {

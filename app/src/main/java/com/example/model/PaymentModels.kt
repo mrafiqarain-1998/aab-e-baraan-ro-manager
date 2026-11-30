@@ -20,6 +20,7 @@ data class Payment(
     val customerId: String = "",
     val customerName: String = "",
     val amount: Double = 0.0,
+    val discount: Double = 0.0,
     val paymentMethod: PaymentMethod = PaymentMethod.CASH,
     val allocations: List<PaymentAllocation> = emptyList(),
     val advanceCredited: Double = 0.0, // Any payment exceeding total unpaid invoices becomes credit
@@ -34,8 +35,12 @@ data class Payment(
     val createdByUid: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val lastEditedAt: Long = 0L,
-    val lastEditedBy: String = ""
-)
+    val lastEditedBy: String = "",
+    val lastEditedByUid: String = "",
+    val editHistory: List<RecordEditHistoryEntry> = emptyList()
+) {
+    val totalSettled: Double get() = amount + discount
+}
 
 data class LedgerEntry(
     val id: String = "",

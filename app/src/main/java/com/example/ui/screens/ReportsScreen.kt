@@ -47,6 +47,7 @@ fun ReportsScreen(
     val deliveries by viewModel.deliveries.collectAsState()
     val payments by viewModel.payments.collectAsState()
     val expenses by viewModel.expenses.collectAsState()
+    val cashClosings by viewModel.cashClosings.collectAsState()
     val bottleSizes by viewModel.bottleSizes.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
     val isViewOnly = !viewModel.hasPermission(com.example.model.AppModule.REPORTS, com.example.model.PermissionAction.VIEW) ||
@@ -56,6 +57,13 @@ fun ReportsScreen(
 
     var selectedPeriod by remember { mutableStateOf(ReportPeriod.DAILY) }
     var previewPdfRequest by remember { mutableStateOf<PdfPreviewRequest?>(null) }
+    val todayIso = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    val todayCashSummary = remember(todayIso, deliveries, payments, expenses, cashClosings) {
+        viewModel.getDailyCashSummary(todayIso)
+    }
+    val todaySubmittedClosing = remember(todayIso, cashClosings) {
+        cashClosings.filter { it.date == todayIso }.maxByOrNull { it.closedAt }
+    }
 
     val periodData = remember(selectedPeriod, deliveries, payments, expenses) {
         val isoFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -110,7 +118,9 @@ fun ReportsScreen(
                 deliveries = periodDeliveries,
                 payments = periodPayments,
                 expenses = periodExpenses,
-                bottleSizes = bottleSizes
+                bottleSizes = bottleSizes,
+                cashClosingSummary = if (selectedPeriod == ReportPeriod.DAILY) todayCashSummary else null,
+                submittedCashClosing = if (selectedPeriod == ReportPeriod.DAILY) todaySubmittedClosing else null
             )
             previewPdfRequest = PdfPreviewRequest(
                 file = pdfFile,
@@ -191,13 +201,23 @@ fun ReportsScreen(
 
         // Complete Statement PDF & Text Banner for Selected Period
         item {
-            val reportText = remember(selectedPeriod, dateRangeLabel, periodDeliveries, periodPayments, periodExpenses) {
+            val reportText = remember(
+                selectedPeriod,
+                dateRangeLabel,
+                periodDeliveries,
+                periodPayments,
+                periodExpenses,
+                todayCashSummary,
+                todaySubmittedClosing
+            ) {
                 viewModel.generatePeriodTextReport(
                     periodLabel = selectedPeriod.label,
                     dateLabel = dateRangeLabel,
                     periodDeliveries = periodDeliveries,
                     periodPayments = periodPayments,
-                    periodExpenses = periodExpenses
+                    periodExpenses = periodExpenses,
+                    cashClosingSummary = if (selectedPeriod == ReportPeriod.DAILY) todayCashSummary else null,
+                    submittedCashClosing = if (selectedPeriod == ReportPeriod.DAILY) todaySubmittedClosing else null
                 )
             }
 
@@ -251,12 +271,12 @@ fun ReportsScreen(
 
                             Button(
                                 onClick = {
-                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "Aab-e-Baraan ${selectedPeriod.label} ($dateRangeLabel)")
-                                        putExtra(Intent.EXTRA_TEXT, reportText)
-                                    }
-                                    context.startActivity(Intent.createChooser(sendIntent, "Share ${selectedPeriod.label} Text"))
+                                    PdfGenerator.shareText(
+                                        context = context,
+                                        text = reportText,
+                                        subject = "Aab-e-Baraan ${selectedPeriod.label} ($dateRangeLabel)",
+                                        chooserTitle = "Share ${selectedPeriod.label} Text"
+                                    )
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen, contentColor = Color.White),
                                 modifier = Modifier

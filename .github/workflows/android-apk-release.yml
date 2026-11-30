@@ -26,9 +26,13 @@ jobs:
 
       - name: Accept Android SDK licenses (for compileSdk 36.1 auto-download)
         run: |
-          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-          fi
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          for SDKMGR in "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager "$SDK_ROOT/tools/bin/sdkmanager"; do
+            if [ -x "$SDKMGR" ]; then
+              yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+              break
+            fi
+          done
 
       - name: Restore signing keystore & Firebase google-services.json
         env:
@@ -109,7 +113,7 @@ jobs:
         run: |
           chmod +x ./gradlew
           ./gradlew --version
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
 
       - name: Rename APK for clean download
         run: |

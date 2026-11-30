@@ -39,6 +39,8 @@ fun CostingProfitLossDashboard(
     referenceDate: String,
     onReferenceDateChanged: (String) -> Unit,
     report: CostingProfitLossReport,
+    dailyCashSummary: CashClosingSummary? = null,
+    dailySubmittedClosing: CashClosing? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -490,12 +492,35 @@ fun CostingProfitLossDashboard(
                             if (isProfit) "📈 *FINAL NET PROFIT:* +Rs. ${formatPnlAmount(report.netProfitOrLoss)}"
                             else "📉 *FINAL NET LOSS:* -Rs. ${formatPnlAmount(abs(report.netProfitOrLoss))}"
                         )
+                        if (selectedPeriod == CostingReportPeriod.DAILY && dailyCashSummary != null) {
+                            fun fmtCash(v: Double): String {
+                                val r = kotlin.math.round(abs(v)).toLong()
+                                return if (v < -0.01) "-Rs. $r" else "Rs. $r"
+                            }
+                            val cashInTotal = dailyCashSummary.customerCashCollected + dailyCashSummary.otherCashIncome
+                            val cashExpTotal = dailyCashSummary.liveAllCashExpenses + dailyCashSummary.cashRefunds
+                            appendLine("────────────────────────")
+                            appendLine("💼 *CASH CLOSING:*")
+                            appendLine("Last Day Cash in Hand: ${fmtCash(dailyCashSummary.openingCash)}")
+                            appendLine("Today Cash Collected: +Rs. ${kotlin.math.round(cashInTotal).toLong()}")
+                            appendLine("Today Expenses Minus: -Rs. ${kotlin.math.round(cashExpTotal).toLong()}")
+                            appendLine("*Cash in Hand:* ${fmtCash(dailyCashSummary.liveCashInHand)}")
+                            if (dailySubmittedClosing != null) {
+                                val diffTag = when {
+                                    dailySubmittedClosing.isBalanced -> "Balanced"
+                                    dailySubmittedClosing.isShortage -> "Short Rs. ${kotlin.math.round(abs(dailySubmittedClosing.difference)).toLong()}"
+                                    else -> "Extra Rs. ${kotlin.math.round(dailySubmittedClosing.difference).toLong()}"
+                                }
+                                appendLine("Actual Counted Cash: ${fmtCash(dailySubmittedClosing.actualClosingCash)} ($diffTag)")
+                            }
+                        }
                     }
-                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                        putExtra(Intent.EXTRA_TEXT, shareText)
-                        type = "text/plain"
-                    }
-                    context.startActivity(Intent.createChooser(sendIntent, "Share ${selectedPeriod.label} Profit & Loss"))
+                    com.example.util.PdfGenerator.shareText(
+                        context = context,
+                        text = shareText,
+                        subject = "Aab-e-Baraan ${selectedPeriod.label} Profit & Loss",
+                        chooserTitle = "Share ${selectedPeriod.label} Profit & Loss"
+                    )
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen, contentColor = Color.White),
                 shape = RoundedCornerShape(10.dp),

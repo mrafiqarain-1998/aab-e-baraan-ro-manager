@@ -26,14 +26,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.*
+import com.example.ui.components.AiAlertDetailDialog
 import com.example.ui.components.CompactFormTextField
 import com.example.ui.components.EditMetadataBadge
 import com.example.ui.components.EditableDateField
+import com.example.ui.components.EditedItemBadge
+import com.example.ui.components.InlineAiRowIndicators
 import com.example.ui.components.MobileFormDialog
 import com.example.ui.components.NewItemBadge
 import com.example.ui.components.PdfPreviewDialog
 import com.example.ui.components.PdfPreviewRequest
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.aiAuditCardBorder
+import com.example.ui.components.aiAuditCardContainerColor
 import com.example.ui.components.formatDateAndExactTime
 import com.example.ui.theme.*
 import com.example.util.PdfGenerator
@@ -54,6 +59,8 @@ fun ReceivePaymentScreen(
     val currentUser by viewModel.currentUser.collectAsState()
     val seenRecordKeys by viewModel.seenRecordKeys.collectAsState()
     val allPayments by viewModel.payments.collectAsState()
+    val aiSettings by viewModel.aiSettings.collectAsState()
+    val allAiAlerts by viewModel.allAiAlerts.collectAsState()
     val isAdmin = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.APPROVE) ||
         viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)
 
@@ -65,11 +72,13 @@ fun ReceivePaymentScreen(
     val todayDateStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
     var paymentDate by remember { mutableStateOf(todayDateStr) }
     var paymentAmountText by remember { mutableStateOf("") }
+    var discountAmountText by remember { mutableStateOf("") }
     var paymentMethod by remember { mutableStateOf(PaymentMethod.CASH) }
     var notes by remember { mutableStateOf("") }
     var paymentToDelete by remember { mutableStateOf<Payment?>(null) }
     var selectedPaymentForDetail by remember { mutableStateOf<Payment?>(null) }
     var paymentToEdit by remember { mutableStateOf<Payment?>(null) }
+    var activeAiAlert by remember { mutableStateOf<AiAlertItem?>(null) }
     val canEditPayment = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.EDIT)
     val canDeletePayment = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)
 
@@ -145,7 +154,9 @@ fun ReceivePaymentScreen(
         checkedInvs.forEach { inv ->
             if (inv.balanceDue > 0.0) allocations[inv.id] = inv.balanceDue
         }
-        paymentAmountText = if (checkedSum > 0.0) checkedSum.toInt().toString() else ""
+        val currentDisc = discountAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        val netCashToCollect = (checkedSum - currentDisc).coerceAtLeast(0.0)
+        paymentAmountText = if (checkedSum > 0.0) netCashToCollect.toInt().toString() else ""
     }
 
     // Helper to calculate total due (taking into account customer balance, unpaid invoices, and unpaid deliveries)
@@ -155,6 +166,7 @@ fun ReceivePaymentScreen(
 
     // Initialize amount / checkboxes on customer change
     LaunchedEffect(selectedCustomer, unpaidInvoices.size) {
+        discountAmountText = ""
         if (selectedCustomer != null) {
             when {
                 unpaidInvoices.size == 1 -> {
@@ -184,10 +196,12 @@ fun ReceivePaymentScreen(
         }
     }
 
-    val totalEnteredAmount = paymentAmountText.toDoubleOrNull() ?: 0.0
+    val totalEnteredAmount = paymentAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val totalDiscountAmount = discountAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val totalSettlementAmount = totalEnteredAmount + totalDiscountAmount
     val totalAllocated = allocations.values.sum()
     val selectedInvoicesTotal = unpaidInvoices.filter { it.id in selectedInvoiceIds }.sumOf { it.balanceDue }
-    val unallocatedExcess = (totalEnteredAmount - totalAllocated).coerceAtLeast(0.0)
+    val unallocatedExcess = (totalSettlementAmount - totalAllocated).coerceAtLeast(0.0)
 
     LazyColumn(
         modifier = Modifier
@@ -349,9 +363,13 @@ fun ReceivePaymentScreen(
                 }
             } else {
                 items(matchingCustomers) { cust ->
+                    val custAiAlerts = remember(allAiAlerts, cust.id) {
+                        allAiAlerts.filter { it.targetType == AiTargetType.CUSTOMER && it.targetId == cust.id }
+                    }
                     Card(
                         shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        colors = CardDefaults.cardColors(containerColor = aiAuditCardContainerColor(custAiAlerts, aiSettings, Color.White)),
+                        border = aiAuditCardBorder(custAiAlerts, aiSettings, null),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -382,12 +400,25 @@ fun ReceivePaymentScreen(
                                 }
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
-                                    Text(
-                                        text = cust.name,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp,
-                                        color = WaterNavyDark
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = cust.name,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = WaterNavyDark,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        InlineAiRowIndicators(
+                                            alerts = custAiAlerts,
+                                            settings = aiSettings,
+                                            onOpenAlert = { activeAiAlert = it }
+                                        )
+                                    }
                                     Text(
                                         text = "${cust.area} • ${cust.phone}",
                                         fontSize = 10.sp,
@@ -535,9 +566,10 @@ fun ReceivePaymentScreen(
                         OutlinedTextField(
                             value = paymentAmountText,
                             onValueChange = {
-                                paymentAmountText = it
-                                val amt = it.toDoubleOrNull() ?: 0.0
-                                distributeAmountAcrossInvoices(amt, selectedInvoiceIds)
+                                paymentAmountText = it.filter { ch -> ch.isDigit() || ch == '.' }
+                                val amt = paymentAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                                val disc = discountAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                                distributeAmountAcrossInvoices(amt + disc, selectedInvoiceIds)
                             },
                             label = { Text("Payment Received (وصول شدہ رقم)") },
                             placeholder = { Text("Tick invoices below or enter amount in Rs.") },
@@ -556,6 +588,33 @@ fun ReceivePaymentScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("payment_amount_input")
+                        )
+
+                        OutlinedTextField(
+                            value = discountAmountText,
+                            onValueChange = { raw ->
+                                discountAmountText = raw.filter { ch -> ch.isDigit() || ch == '.' }
+                                val disc = discountAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                                val amt = paymentAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                                distributeAmountAcrossInvoices(amt + disc, selectedInvoiceIds)
+                            },
+                            label = { Text("Discount (رعایت - Optional)") },
+                            placeholder = { Text("0") },
+                            leadingIcon = {
+                                Text("Rs.", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = WarningAmber, modifier = Modifier.padding(start = 12.dp, end = 4.dp))
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = TextPrimaryDark,
+                                unfocusedTextColor = TextPrimaryDark,
+                                focusedBorderColor = WarningAmber,
+                                unfocusedBorderColor = BorderLight
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("payment_discount_input")
                         )
 
                         // Cash / Online 2-Tab Selector immediately below Payment Amount
@@ -810,6 +869,23 @@ fun ReceivePaymentScreen(
                             Text("Rs. ${totalEnteredAmount.toInt()}", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                         }
 
+                        if (totalDiscountAmount > 0.0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Discount Allowed (رعایت):", color = Color(0xFFFDE68A), fontSize = 10.5.sp)
+                                Text("Rs. ${totalDiscountAmount.toInt()}", color = Color(0xFFFDE68A), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Total Account Settled:", color = WaterMint, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Rs. ${totalSettlementAmount.toInt()}", color = WaterMint, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -837,6 +913,8 @@ fun ReceivePaymentScreen(
                         if (pendingConfirmWithSlip != null) {
                             val withSlip = pendingConfirmWithSlip!!
                             val targetCustomer = selectedCustomer
+                            val discTextEn = if (totalDiscountAmount > 0.0) " + Discount Rs. ${totalDiscountAmount.toInt()}" else ""
+                            val discTextUr = if (totalDiscountAmount > 0.0) " (رعایت Rs. ${totalDiscountAmount.toInt()})" else ""
                             AlertDialog(
                                 onDismissRequest = { pendingConfirmWithSlip = null },
                                 containerColor = Color.White,
@@ -858,7 +936,7 @@ fun ReceivePaymentScreen(
                                 },
                                 text = {
                                     Text(
-                                        text = "Record payment of Rs. ${totalEnteredAmount.toInt()} (${paymentMethod.label}) on $paymentDate from ${targetCustomer?.name.orEmpty()}?\n\nکیا آپ واقعی تاریخ $paymentDate کو Rs. ${totalEnteredAmount.toInt()} کی وصولی محفوظ کرنا چاہتے ہیں؟",
+                                        text = "Record payment of Rs. ${totalEnteredAmount.toInt()}$discTextEn (${paymentMethod.label}) on $paymentDate from ${targetCustomer?.name.orEmpty()}?\n\nکیا آپ واقعی تاریخ $paymentDate کو Rs. ${totalEnteredAmount.toInt()}$discTextUr کی وصولی محفوظ کرنا چاہتے ہیں؟",
                                         fontSize = 11.sp,
                                         color = TextPrimaryDark
                                     )
@@ -868,7 +946,7 @@ fun ReceivePaymentScreen(
                                         onClick = {
                                             val c = targetCustomer
                                             pendingConfirmWithSlip = null
-                                            if (!isSubmitting && c != null && totalEnteredAmount > 0) {
+                                            if (!isSubmitting && c != null && totalSettlementAmount > 0) {
                                                 isSubmitting = true
                                                 val payment = viewModel.recordPayment(
                                                     customerId = c.id,
@@ -876,7 +954,8 @@ fun ReceivePaymentScreen(
                                                     method = paymentMethod,
                                                     allocations = allocations.toMap(),
                                                     notes = notes,
-                                                    paymentDate = paymentDate.ifBlank { todayDateStr }
+                                                    paymentDate = paymentDate.ifBlank { todayDateStr },
+                                                    discount = totalDiscountAmount
                                                 )
                                                 if (withSlip) {
                                                     receiptToShare = payment
@@ -909,12 +988,12 @@ fun ReceivePaymentScreen(
                             // Button 1: Save Payment Only
                             OutlinedButton(
                                 onClick = {
-                                    if (!isSubmitting && selectedCustomer != null && totalEnteredAmount > 0) {
+                                    if (!isSubmitting && selectedCustomer != null && totalSettlementAmount > 0) {
                                         pendingConfirmWithSlip = false
                                     }
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                enabled = !isSubmitting && totalEnteredAmount > 0 && selectedCustomer != null,
+                                enabled = !isSubmitting && totalSettlementAmount > 0 && selectedCustomer != null,
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.8f)),
                                 modifier = Modifier
@@ -930,12 +1009,12 @@ fun ReceivePaymentScreen(
                             // Button 2: Save & Issue Slip (Receipt slip to share on WhatsApp)
                             Button(
                                 onClick = {
-                                    if (!isSubmitting && selectedCustomer != null && totalEnteredAmount > 0) {
+                                    if (!isSubmitting && selectedCustomer != null && totalSettlementAmount > 0) {
                                         pendingConfirmWithSlip = true
                                     }
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                enabled = !isSubmitting && totalEnteredAmount > 0 && selectedCustomer != null,
+                                enabled = !isSubmitting && totalSettlementAmount > 0 && selectedCustomer != null,
                                 colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
                                 modifier = Modifier
                                     .weight(1.3f)
@@ -987,14 +1066,27 @@ fun ReceivePaymentScreen(
                     seenKeys = seenRecordKeys,
                     user = currentUser
                 )
+                val isEditedPayment = viewModel.isRecordEditedUnseenForCurrentUser(
+                    type = "payment",
+                    recordId = pay.id,
+                    lastEditedAt = pay.lastEditedAt,
+                    lastEditedByUid = pay.lastEditedByUid,
+                    lastEditedByName = pay.lastEditedBy,
+                    seenKeys = seenRecordKeys,
+                    user = currentUser
+                )
+                val payAiAlerts = remember(allAiAlerts, pay.id) {
+                    allAiAlerts.filter { it.targetType == AiTargetType.PAYMENT && it.targetId == pay.id }
+                }
                 Card(
                     shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    colors = CardDefaults.cardColors(containerColor = aiAuditCardContainerColor(payAiAlerts, aiSettings, Color.White)),
+                    border = aiAuditCardBorder(payAiAlerts, aiSettings, null),
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            viewModel.markRecordSeen("payment", pay.id)
+                            viewModel.markRecordSeen("payment", pay.id, pay.lastEditedAt)
                             selectedPaymentForDetail = pay
                         }
                         .testTag("payment_card_${pay.id}")
@@ -1019,10 +1111,21 @@ fun ReceivePaymentScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
+                                    InlineAiRowIndicators(
+                                        alerts = payAiAlerts,
+                                        settings = aiSettings,
+                                        onOpenAlert = { activeAiAlert = it }
+                                    )
                                     if (isNewPayment) {
                                         NewItemBadge(
-                                            onClick = { viewModel.markRecordSeen("payment", pay.id) },
+                                            onClick = { viewModel.markRecordSeen("payment", pay.id, pay.lastEditedAt) },
                                             modifier = Modifier.testTag("new_payment_badge_${pay.id}")
+                                        )
+                                    }
+                                    if (isEditedPayment) {
+                                        EditedItemBadge(
+                                            onClick = { viewModel.markRecordEditSeen("payment", pay.id, pay.lastEditedAt) },
+                                            modifier = Modifier.testTag("edited_payment_badge_${pay.id}")
                                         )
                                     }
                                 }
@@ -1032,12 +1135,22 @@ fun ReceivePaymentScreen(
                                     color = TextSecondaryDark
                                 )
                             }
-                            Text(
-                                text = "Rs. ${pay.amount.toInt()}",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SuccessGreen
-                            )
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Rs. ${pay.amount.toInt()}",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SuccessGreen
+                                )
+                                if (pay.discount > 0.0) {
+                                    Text(
+                                        text = "Disc: Rs. ${pay.discount.toInt()}",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = WarningAmber
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(6.dp))
@@ -1072,7 +1185,7 @@ fun ReceivePaymentScreen(
                                 // Open Payment Receipt PDF Preview before sharing
                                 IconButton(
                                     onClick = {
-                                        viewModel.markRecordSeen("payment", pay.id)
+                                        viewModel.markRecordSeen("payment", pay.id, pay.lastEditedAt)
                                         val cust = customers.firstOrNull { it.id == pay.customerId }
                                         val pdfFile = PdfGenerator.generatePaymentReceiptPdf(context, pay, cust)
                                         previewPdfRequest = PdfPreviewRequest(
@@ -1095,7 +1208,7 @@ fun ReceivePaymentScreen(
                                 // Share Slip Dialog / WhatsApp Text
                                 IconButton(
                                     onClick = {
-                                        viewModel.markRecordSeen("payment", pay.id)
+                                        viewModel.markRecordSeen("payment", pay.id, pay.lastEditedAt)
                                         receiptToShare = pay
                                     },
                                     modifier = Modifier.size(32.dp).testTag("share_payment_whatsapp_${pay.id}")
@@ -1111,7 +1224,7 @@ fun ReceivePaymentScreen(
                                 if (isAdmin) {
                                     IconButton(
                                         onClick = {
-                                            viewModel.markRecordSeen("payment", pay.id)
+                                            viewModel.markRecordSeen("payment", pay.id, pay.lastEditedAt)
                                             paymentToDelete = pay
                                         },
                                         modifier = Modifier.size(30.dp).testTag("delete_payment_${pay.id}")
@@ -1155,7 +1268,7 @@ fun ReceivePaymentScreen(
                                     if (isAdmin) {
                                         Button(
                                             onClick = {
-                                                viewModel.markRecordSeen("payment", pay.id)
+                                                viewModel.markRecordSeen("payment", pay.id, pay.lastEditedAt)
                                                 viewModel.acknowledgePayment(pay.id)
                                             },
                                             colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
@@ -1235,6 +1348,10 @@ fun ReceivePaymentScreen(
             }
             appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
             appendLine("💰 *Amount Received:* Rs. ${slip.amount.toInt()}")
+            if (slip.discount > 0.0) {
+                appendLine("🏷️ *Discount Allowed (رعایت):* Rs. ${slip.discount.toInt()}")
+                appendLine("✅ *Total Settled:* Rs. ${slip.totalSettled.toInt()}")
+            }
             appendLine("💳 *Payment Mode:* ${slip.paymentMethod.label}")
             if (customerObj != null) {
                 appendLine("⚖️ *Remaining Due:* Rs. ${customerObj.currentBalance.toInt()}")
@@ -1301,6 +1418,15 @@ fun ReceivePaymentScreen(
                             ) {
                                 Text("Amount Received:", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                 Text("Rs. ${slip.amount.toInt()}", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = SuccessGreen)
+                            }
+                            if (slip.discount > 0.0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Discount (رعایت):", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = WarningAmber)
+                                    Text("Rs. ${slip.discount.toInt()} (Settled: Rs. ${slip.totalSettled.toInt()})", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = WarningAmber)
+                                }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1466,6 +1592,24 @@ fun ReceivePaymentScreen(
     }
 
     // Payment Detail Dialog (shows exact Date & Time + internal Edit Metadata — never on PDFs/invoices)
+    if (activeAiAlert != null) {
+        AiAlertDetailDialog(
+            alert = activeAiAlert!!,
+            settings = aiSettings,
+            onToggleLanguage = { viewModel.toggleAiLanguage() },
+            onApplyFix = { alert ->
+                if (alert.fixActionType == AiFixActionType.OPEN_RECEIVE_PAYMENT) {
+                    val target = customers.find { it.id == alert.fixPayload || it.id == alert.targetId }
+                    if (target != null) selectedCustomer = target
+                } else {
+                    viewModel.applyAiAlertFix(alert)
+                }
+            },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onDismiss = { activeAiAlert = null }
+        )
+    }
+
     if (selectedPaymentForDetail != null) {
         val livePayment = allPayments.find { it.id == selectedPaymentForDetail!!.id } ?: selectedPaymentForDetail!!
         val exactDateTimeStr = formatDateAndExactTime(livePayment.date, livePayment.createdAt)
@@ -1524,13 +1668,25 @@ fun ReceivePaymentScreen(
                 color = SuccessGreenLight,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Amount Received", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SuccessGreen)
-                    Text("Rs. ${livePayment.amount.toInt()}", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = SuccessGreen)
+                Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Amount Received", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SuccessGreen)
+                        Text("Rs. ${livePayment.amount.toInt()}", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = SuccessGreen)
+                    }
+                    if (livePayment.discount > 0.0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Discount Allowed (رعایت)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF9A3412))
+                            Text("Rs. ${livePayment.discount.toInt()} • Settled: Rs. ${livePayment.totalSettled.toInt()}", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF9A3412))
+                        }
+                    }
                 }
             }
             Surface(
@@ -1556,29 +1712,33 @@ fun ReceivePaymentScreen(
             }
             EditMetadataBadge(
                 lastEditedAt = livePayment.lastEditedAt,
-                lastEditedBy = livePayment.lastEditedBy
+                lastEditedBy = livePayment.lastEditedBy,
+                editHistory = livePayment.editHistory,
+                recordTitle = "${livePayment.receiptNumber} • ${livePayment.customerName}"
             )
         }
     }
 
-    // Edit Payment Dialog (with Confirmation + Audit Metadata)
+    // Edit Payment Dialog (with Confirmation + Audit Metadata + Discount)
     if (paymentToEdit != null) {
         val target = paymentToEdit!!
         var editDate by remember(target.id) { mutableStateOf(target.date) }
         var editAmount by remember(target.id) { mutableStateOf(target.amount.toInt().toString()) }
+        var editDiscount by remember(target.id) { mutableStateOf(if (target.discount > 0.0) target.discount.toInt().toString() else "") }
         var editMethod by remember(target.id) { mutableStateOf(target.paymentMethod) }
         var editNotes by remember(target.id) { mutableStateOf(target.notes) }
         var confirmEditPayment by remember { mutableStateOf<Payment?>(null) }
 
         if (confirmEditPayment != null) {
             val candidate = confirmEditPayment!!
+            val discPart = if (candidate.discount > 0.0) " + Disc Rs. ${candidate.discount.toInt()}" else ""
             AlertDialog(
                 onDismissRequest = { confirmEditPayment = null },
                 containerColor = Color.White,
                 title = { Text("Confirm Edit Payment?", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = WaterNavyPrimary) },
                 text = {
                     Text(
-                        "Save changes to ${candidate.receiptNumber} (Rs. ${candidate.amount.toInt()} on ${candidate.date})?",
+                        "Save changes to ${candidate.receiptNumber} (Rs. ${candidate.amount.toInt()}$discPart on ${candidate.date})?",
                         fontSize = 11.sp,
                         color = TextPrimaryDark
                     )
@@ -1613,11 +1773,13 @@ fun ReceivePaymentScreen(
                 }
                 Button(
                     onClick = {
-                        val amt = editAmount.toDoubleOrNull() ?: target.amount
-                        if (amt > 0.0) {
+                        val amt = editAmount.toDoubleOrNull()?.coerceAtLeast(0.0) ?: target.amount
+                        val disc = editDiscount.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                        if (amt + disc > 0.0) {
                             confirmEditPayment = target.copy(
                                 date = editDate.ifBlank { target.date },
                                 amount = amt,
+                                discount = disc,
                                 paymentMethod = editMethod,
                                 notes = editNotes.trim()
                             )
@@ -1634,13 +1796,22 @@ fun ReceivePaymentScreen(
                 dateValue = editDate,
                 onDateSelected = { editDate = it }
             )
-            CompactFormTextField(
-                value = editAmount,
-                onValueChange = { editAmount = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                label = "Amount (Rs.)*",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactFormTextField(
+                    value = editAmount,
+                    onValueChange = { editAmount = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = "Amount (Rs.)*",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1.2f)
+                )
+                CompactFormTextField(
+                    value = editDiscount,
+                    onValueChange = { editDiscount = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = "Discount (رعایت)",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(PaymentMethod.CASH, PaymentMethod.BANK_TRANSFER, PaymentMethod.JAZZCASH, PaymentMethod.EASYPAISA).forEach { m ->
                     val sel = editMethod == m

@@ -6,12 +6,16 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,7 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -35,16 +41,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.*
 import com.example.ui.components.AdminSeenEyeBadge
+import com.example.ui.components.AiAlertDetailDialog
+import com.example.ui.components.BulkDeleteConfirmationDialog
+import com.example.ui.components.CardSelectionIndicator
 import com.example.ui.components.CompactFormTextField
 import com.example.ui.components.EditMetadataBadge
 import com.example.ui.components.EditableDateField
+import com.example.ui.components.EditedItemBadge
 import com.example.ui.components.FromToDateRangeDialog
+import com.example.ui.components.InlineAiRowIndicators
 import com.example.ui.components.MobileFormDialog
+import com.example.ui.components.MultiSelectActionBar
 import com.example.ui.components.NewItemBadge
 import com.example.ui.components.PdfPreviewDialog
 import com.example.ui.components.PdfPreviewRequest
+import com.example.ui.components.QuickActionOption
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.SwipeableTransactionCard
+import com.example.ui.components.TransactionQuickActionSheet
 import com.example.ui.components.TransactionViewersDialog
+import com.example.ui.components.aiAuditCardBorder
+import com.example.ui.components.aiAuditCardContainerColor
 import com.example.ui.components.formatDateAndExactTime
 import com.example.ui.theme.*
 import com.example.util.PdfGenerator
@@ -67,13 +84,25 @@ enum class DeliveryDateFilter(val label: String) {
 @Composable
 fun DeliveriesListScreen(
     viewModel: WaterPlantViewModel,
-    onNewDeliveryClick: () -> Unit
+    onNewDeliveryClick: () -> Unit,
+    tabReselectCounter: Int = 0
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(tabReselectCounter) {
+        if (tabReselectCounter > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
     val deliveries by viewModel.deliveries.collectAsState()
     val bottleSizes by viewModel.bottleSizes.collectAsState()
     val payments by viewModel.payments.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
+    val userAccounts by viewModel.userAccounts.collectAsState()
     val seenRecordKeys by viewModel.seenRecordKeys.collectAsState()
+    val transactionViews by viewModel.transactionViews.collectAsState()
+    val aiSettings by viewModel.aiSettings.collectAsState()
+    val gestureSettings by viewModel.gestureSettings.collectAsState()
+    val allAiAlerts by viewModel.allAiAlerts.collectAsState()
     val canAddDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)
     val canEditDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.EDIT)
     val canDeleteDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.DELETE)
@@ -82,6 +111,7 @@ fun DeliveriesListScreen(
     val isAdminUser = currentUser.role == UserRole.ADMIN || currentUser.isSuperAdmin
     val isViewOnly = !canAddDelivery && !canEditDelivery
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
 
     var searchQuery by remember { mutableStateOf("") }
     var isSearchOpen by remember { mutableStateOf(false) }
@@ -90,6 +120,24 @@ fun DeliveriesListScreen(
     var deliveryToEdit by remember { mutableStateOf<Delivery?>(null) }
     var deliveryForDirectPayment by remember { mutableStateOf<Delivery?>(null) }
     var previewPdfRequest by remember { mutableStateOf<PdfPreviewRequest?>(null) }
+    var activeAiAlert by remember { mutableStateOf<AiAlertItem?>(null) }
+    var quickActionDelivery by remember { mutableStateOf<Delivery?>(null) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedDeliveryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkDeleteDialog by remember { mutableStateOf(false) }
+
+    val eligibleDeliveryViewersCount = remember(userAccounts) {
+        userAccounts.count { acc ->
+            if (!acc.active) return@count false
+            if (acc.isSuperAdmin || acc.role == UserRole.ADMIN) return@count true
+            val effectivePerms = if (!acc.hasExplicitPermissions && acc.permissions.isEmpty()) {
+                PermissionDefaults.defaultPermissionsForRole(acc.role)
+            } else {
+                acc.permissions
+            }
+            PermissionAction.VIEW.name in effectivePerms[AppModule.DELIVERIES.name].orEmpty()
+        }
+    }
 
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
     val todayStr = remember { dateFormat.format(Date()) }
@@ -159,6 +207,7 @@ fun DeliveriesListScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(WaterSkySurface),
@@ -371,6 +420,34 @@ fun DeliveriesListScreen(
                         Spacer(modifier = Modifier.weight(1f))
                     }
 
+                    if (canApprovePayment || canDeleteDelivery) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelectionMode) WaterNavyPrimary else Color.White,
+                            shadowElevation = 1.dp,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable {
+                                    if (isSelectionMode) {
+                                        isSelectionMode = false
+                                        selectedDeliveryIds = emptySet()
+                                    } else {
+                                        isSelectionMode = true
+                                    }
+                                }
+                                .testTag("delivery_multiselect_toggle_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSelectionMode) Icons.Default.Close else Icons.Default.Checklist,
+                                    contentDescription = "Select Multiple Deliveries",
+                                    tint = if (isSelectionMode) Color.White else WaterNavyPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = if (isSearchOpen || searchQuery.isNotEmpty()) WaterNavyPrimary else Color.White,
@@ -419,12 +496,51 @@ fun DeliveriesListScreen(
             }
         }
 
-        // 4. FILTERED DELIVERIES LIST (Slightly narrower aligned cards, Credit marked cleanly)
+        // 3.5 MULTI-SELECT CONTEXTUAL BULK ACTION BAR
+        if (isSelectionMode) {
+            item(key = "delivery_multiselect_bar") {
+                val approvableSelectedCount = remember(selectedDeliveryIds, filteredDeliveries, payments) {
+                    filteredDeliveries.count { d ->
+                        d.id in selectedDeliveryIds &&
+                            PdfGenerator.findRelatedPaymentsForDelivery(d, payments).any { !it.isAcknowledged }
+                    }
+                }
+                MultiSelectActionBar(
+                    visible = isSelectionMode,
+                    selectedCount = selectedDeliveryIds.size,
+                    totalCount = filteredDeliveries.size,
+                    canApprove = canApprovePayment,
+                    approvableCount = approvableSelectedCount,
+                    canDelete = canDeleteDelivery,
+                    onToggleSelectAll = {
+                        val allIds = filteredDeliveries.map { it.id }.toSet()
+                        selectedDeliveryIds = if (selectedDeliveryIds.size >= allIds.size && allIds.isNotEmpty()) emptySet() else allIds
+                    },
+                    onApproveSelected = {
+                        viewModel.approveDeliveriesBulk(selectedDeliveryIds)
+                        selectedDeliveryIds = emptySet()
+                        isSelectionMode = false
+                    },
+                    onDeleteSelected = {
+                        if (selectedDeliveryIds.isNotEmpty()) {
+                            showBulkDeleteDialog = true
+                        }
+                    },
+                    onClearSelection = {
+                        selectedDeliveryIds = emptySet()
+                        isSelectionMode = false
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // 4. FILTERED DELIVERIES LIST (Clean aligned cards with Swipe + Long-Press + Multi-Select)
         item {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth(0.95f)
-                    .padding(top = 2.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -436,15 +552,30 @@ fun DeliveriesListScreen(
                     maxLines = 1,
                     softWrap = false
                 )
-                if (creditCountInSummary > 0) {
-                    Text(
-                        text = "Credit Marked",
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = WarningOrange,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!isSelectionMode && filteredDeliveries.isNotEmpty()) {
+                        Text(
+                            text = "Hold for actions • Swipe",
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextMuted,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    if (creditCountInSummary > 0) {
+                        Text(
+                            text = "Credit: $creditCountInSummary",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = WarningOrange,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -467,60 +598,303 @@ fun DeliveriesListScreen(
                     seenKeys = seenRecordKeys,
                     user = currentUser
                 )
-                DeliveryCardItem(
-                    delivery = delivery,
-                    bottleSizes = bottleSizes,
-                    relatedPayments = cardPayments,
-                    isAdmin = canApprovePayment,
-                    isViewOnly = isViewOnly,
-                    isNew = isNewDelivery,
-                    onDismissNew = { viewModel.markRecordSeen("delivery", delivery.id) },
+                val isEditedDelivery = viewModel.isRecordEditedUnseenForCurrentUser(
+                    type = "delivery",
+                    recordId = delivery.id,
+                    lastEditedAt = delivery.lastEditedAt,
+                    lastEditedByUid = delivery.lastEditedByUid,
+                    lastEditedByName = delivery.lastEditedBy,
+                    seenKeys = seenRecordKeys,
+                    user = currentUser
+                )
+                val rowAiAlerts = remember(allAiAlerts, delivery.id) {
+                    allAiAlerts.filter { it.targetType == AiTargetType.DELIVERY && it.targetId == delivery.id }
+                }
+                val isSelectedRow = delivery.id in selectedDeliveryIds
+                val hasPendingDue = delivery.totalAmount > 0.0 && (delivery.totalAmount - delivery.paymentCollected) > 0.01
+                val unsettledPaymentIdsForRow = cardPayments.filter { !it.isAcknowledged }.map { it.id }
+
+                fun openDeliveryPdf(targetDel: Delivery, relPays: List<Payment>) {
+                    viewModel.markRecordSeen("delivery", targetDel.id, targetDel.lastEditedAt)
+                    try {
+                        val pdfFile = PdfGenerator.generateDeliveryVoucherPdf(
+                            context = context,
+                            delivery = targetDel,
+                            payments = relPays,
+                            bottleSizes = bottleSizes
+                        )
+                        previewPdfRequest = PdfPreviewRequest(
+                            file = pdfFile,
+                            title = "Delivery Slip #${targetDel.deliveryNumber}",
+                            chooserTitle = "Share Delivery Slip #${targetDel.deliveryNumber}",
+                            whatsAppCaption = "Delivery Voucher #${targetDel.deliveryNumber} - ${targetDel.customerName}"
+                        )
+                    } catch (t: Throwable) {
+                        Toast.makeText(context, "Unable to open PDF: ${t.message ?: "Error"}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                fun canRunDeliverySwipe(action: SwipeShortcutAction): Boolean = when (action) {
+                    SwipeShortcutAction.NONE -> false
+                    SwipeShortcutAction.APPROVE -> canApprovePayment && unsettledPaymentIdsForRow.isNotEmpty()
+                    SwipeShortcutAction.EDIT -> canEditDelivery
+                    SwipeShortcutAction.PAY_NOW -> canReceivePayment && hasPendingDue
+                    SwipeShortcutAction.SHARE_PDF -> true
+                    SwipeShortcutAction.VIEW_DETAIL -> true
+                    SwipeShortcutAction.DELETE -> canDeleteDelivery
+                }
+
+                fun runDeliverySwipe(action: SwipeShortcutAction) {
+                    viewModel.markRecordSeen("delivery", delivery.id, delivery.lastEditedAt)
+                    when (action) {
+                        SwipeShortcutAction.NONE -> Unit
+                        SwipeShortcutAction.APPROVE -> {
+                            if (unsettledPaymentIdsForRow.isNotEmpty()) {
+                                viewModel.acknowledgePayments(unsettledPaymentIdsForRow)
+                            }
+                        }
+                        SwipeShortcutAction.EDIT -> deliveryToEdit = delivery
+                        SwipeShortcutAction.PAY_NOW -> deliveryForDirectPayment = delivery
+                        SwipeShortcutAction.SHARE_PDF -> openDeliveryPdf(delivery, cardPayments)
+                        SwipeShortcutAction.VIEW_DETAIL -> selectedDeliveryId = delivery.id
+                        SwipeShortcutAction.DELETE -> deliveryToDelete = delivery
+                    }
+                }
+
+                SwipeableTransactionCard(
+                    itemKey = delivery.id,
+                    isSelectionMode = isSelectionMode,
+                    rightAction = gestureSettings.deliverySwipeRight,
+                    leftAction = gestureSettings.deliverySwipeLeft,
+                    canExecuteRight = canRunDeliverySwipe(gestureSettings.deliverySwipeRight),
+                    canExecuteLeft = canRunDeliverySwipe(gestureSettings.deliverySwipeLeft),
+                    hapticEnabled = gestureSettings.hapticFeedbackEnabled,
+                    onSwipeRight = { runDeliverySwipe(gestureSettings.deliverySwipeRight) },
+                    onSwipeLeft = { runDeliverySwipe(gestureSettings.deliverySwipeLeft) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    DeliveryCardItem(
+                        delivery = delivery,
+                        bottleSizes = bottleSizes,
+                        relatedPayments = cardPayments,
+                        isAdmin = canApprovePayment,
+                        isViewOnly = isViewOnly,
+                        isNew = isNewDelivery,
+                        isEdited = isEditedDelivery,
+                        isSelectionMode = isSelectionMode,
+                        isSelected = isSelectedRow,
+                        aiAlerts = rowAiAlerts,
+                        aiSettings = aiSettings,
+                        onOpenAiAlert = { activeAiAlert = it },
+                        onDismissNew = { viewModel.markRecordSeen("delivery", delivery.id, delivery.lastEditedAt) },
+                        onDismissEdited = { viewModel.markRecordEditSeen("delivery", delivery.id, delivery.lastEditedAt) },
+                        onClick = {
+                            if (isSelectionMode) {
+                                selectedDeliveryIds = if (isSelectedRow) {
+                                    selectedDeliveryIds - delivery.id
+                                } else {
+                                    selectedDeliveryIds + delivery.id
+                                }
+                                if (gestureSettings.hapticFeedbackEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            } else {
+                                viewModel.markRecordSeen("delivery", delivery.id, delivery.lastEditedAt)
+                                selectedDeliveryId = delivery.id
+                            }
+                        },
+                        onLongClick = {
+                            if (gestureSettings.hapticFeedbackEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                            if (isSelectionMode) {
+                                selectedDeliveryIds = if (isSelectedRow) {
+                                    selectedDeliveryIds - delivery.id
+                                } else {
+                                    selectedDeliveryIds + delivery.id
+                                }
+                            } else {
+                                quickActionDelivery = delivery
+                            }
+                        },
+                        onSharePdf = { openDeliveryPdf(delivery, cardPayments) },
+                        onMarkClear = {
+                            viewModel.markRecordSeen("delivery", delivery.id, delivery.lastEditedAt)
+                            if (unsettledPaymentIdsForRow.isNotEmpty()) {
+                                viewModel.acknowledgePayments(unsettledPaymentIdsForRow)
+                            }
+                        },
+                        onReceivePayment = {
+                            viewModel.markRecordSeen("delivery", delivery.id, delivery.lastEditedAt)
+                            deliveryForDirectPayment = it
+                        },
+                        onEdit = {
+                            viewModel.markRecordSeen("delivery", delivery.id, delivery.lastEditedAt)
+                            deliveryToEdit = it
+                        },
+                        onDelete = {
+                            viewModel.markRecordSeen("delivery", delivery.id, delivery.lastEditedAt)
+                            deliveryToDelete = it
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+
+    // LONG-PRESS QUICK ACTION BOTTOM SHEET FOR DELIVERY
+    quickActionDelivery?.let { qaDel ->
+        val qaPayments = remember(qaDel, payments) {
+            PdfGenerator.findRelatedPaymentsForDelivery(qaDel, payments)
+        }
+        val qaUnsettledIds = remember(qaPayments) { qaPayments.filter { !it.isAcknowledged }.map { it.id } }
+        val qaOutstanding = (qaDel.totalAmount - qaDel.paymentCollected).coerceAtLeast(0.0)
+        val qaExactTime = formatDateAndExactTime(qaDel.date, qaDel.createdAt, qaDel.time)
+
+        TransactionQuickActionSheet(
+            voucherBadge = qaDel.deliveryNumber,
+            title = qaDel.customerName,
+            subtitle = "$qaExactTime • ${qaDel.totalFullDelivered} Full",
+            amountText = "Rs. ${qaDel.totalAmount.toInt()}",
+            amountColor = if (qaOutstanding > 0.0) WarningOrange else WaterNavyPrimary,
+            actions = listOf(
+                QuickActionOption(
+                    id = "delivery_view",
+                    label = "View Details",
+                    urduLabel = "مکمل تفصیل",
+                    icon = Icons.Default.Visibility,
+                    containerColor = WaterSkyLight.copy(alpha = 0.7f),
+                    contentColor = WaterNavyPrimary,
                     onClick = {
-                        viewModel.markRecordSeen("delivery", delivery.id)
-                        selectedDeliveryId = delivery.id
-                    },
-                    onSharePdf = {
-                        viewModel.markRecordSeen("delivery", delivery.id)
+                        viewModel.markRecordSeen("delivery", qaDel.id, qaDel.lastEditedAt)
+                        selectedDeliveryId = qaDel.id
+                    }
+                ),
+                QuickActionOption(
+                    id = "delivery_pay",
+                    label = "Pay Now",
+                    urduLabel = "بقایا وصول",
+                    icon = Icons.Default.Payments,
+                    containerColor = SuccessGreenLight,
+                    contentColor = SuccessGreen,
+                    enabled = canReceivePayment && qaOutstanding > 0.01,
+                    onClick = {
+                        viewModel.markRecordSeen("delivery", qaDel.id, qaDel.lastEditedAt)
+                        deliveryForDirectPayment = qaDel
+                    }
+                ),
+                QuickActionOption(
+                    id = "delivery_approve",
+                    label = "Approve / Clear",
+                    urduLabel = "منظور / کلیئر",
+                    icon = Icons.Default.CheckCircle,
+                    containerColor = SuccessGreenLight,
+                    contentColor = SuccessGreen,
+                    enabled = canApprovePayment && qaUnsettledIds.isNotEmpty(),
+                    onClick = {
+                        viewModel.markRecordSeen("delivery", qaDel.id, qaDel.lastEditedAt)
+                        viewModel.acknowledgePayments(qaUnsettledIds)
+                    }
+                ),
+                QuickActionOption(
+                    id = "delivery_edit",
+                    label = "Edit Delivery",
+                    urduLabel = "ایڈٹ کریں",
+                    icon = Icons.Default.Edit,
+                    containerColor = Color(0xFFEFF6FF),
+                    contentColor = WaterNavyPrimary,
+                    enabled = canEditDelivery,
+                    onClick = {
+                        viewModel.markRecordSeen("delivery", qaDel.id, qaDel.lastEditedAt)
+                        deliveryToEdit = qaDel
+                    }
+                ),
+                QuickActionOption(
+                    id = "delivery_pdf",
+                    label = "Share PDF",
+                    urduLabel = "رسید PDF",
+                    icon = Icons.Default.PictureAsPdf,
+                    containerColor = Color(0xFFEEF2FF),
+                    contentColor = Color(0xFF4338CA),
+                    onClick = {
+                        viewModel.markRecordSeen("delivery", qaDel.id, qaDel.lastEditedAt)
                         try {
                             val pdfFile = PdfGenerator.generateDeliveryVoucherPdf(
                                 context = context,
-                                delivery = delivery,
-                                payments = cardPayments,
+                                delivery = qaDel,
+                                payments = qaPayments,
                                 bottleSizes = bottleSizes
                             )
                             previewPdfRequest = PdfPreviewRequest(
                                 file = pdfFile,
-                                title = "Delivery Slip #${delivery.deliveryNumber}",
-                                chooserTitle = "Share Delivery Slip #${delivery.deliveryNumber}",
-                                whatsAppCaption = "Delivery Voucher #${delivery.deliveryNumber} - ${delivery.customerName}"
+                                title = "Delivery Slip #${qaDel.deliveryNumber}",
+                                chooserTitle = "Share Delivery Slip #${qaDel.deliveryNumber}",
+                                whatsAppCaption = "Delivery Voucher #${qaDel.deliveryNumber} - ${qaDel.customerName}"
                             )
                         } catch (t: Throwable) {
                             Toast.makeText(context, "Unable to open PDF: ${t.message ?: "Error"}", Toast.LENGTH_SHORT).show()
                         }
-                    },
-                    onMarkClear = {
-                        viewModel.markRecordSeen("delivery", delivery.id)
-                        val unsettledIds = cardPayments.filter { !it.isAcknowledged }.map { it.id }
-                        if (unsettledIds.isNotEmpty()) {
-                            viewModel.acknowledgePayments(unsettledIds)
-                        }
-                    },
-                    onReceivePayment = {
-                        viewModel.markRecordSeen("delivery", delivery.id)
-                        deliveryForDirectPayment = it
-                    },
-                    onEdit = {
-                        viewModel.markRecordSeen("delivery", delivery.id)
-                        deliveryToEdit = it
-                    },
-                    onDelete = {
-                        viewModel.markRecordSeen("delivery", delivery.id)
-                        deliveryToDelete = it
-                    },
-                    modifier = Modifier.fillMaxWidth()
+                    }
+                ),
+                QuickActionOption(
+                    id = "delivery_multiselect",
+                    label = "Select Multiple",
+                    urduLabel = "متعدد منتخب کریں",
+                    icon = Icons.Default.Checklist,
+                    containerColor = Color(0xFFF1F5F9),
+                    contentColor = WaterNavyDark,
+                    enabled = canApprovePayment || canDeleteDelivery,
+                    onClick = {
+                        isSelectionMode = true
+                        selectedDeliveryIds = selectedDeliveryIds + qaDel.id
+                    }
+                ),
+                QuickActionOption(
+                    id = "delivery_delete",
+                    label = "Delete",
+                    urduLabel = "ڈیلیٹ کریں",
+                    icon = Icons.Default.DeleteOutline,
+                    containerColor = ErrorRedLight,
+                    contentColor = ErrorRed,
+                    enabled = canDeleteDelivery,
+                    onClick = {
+                        viewModel.markRecordSeen("delivery", qaDel.id, qaDel.lastEditedAt)
+                        deliveryToDelete = qaDel
+                    }
                 )
-            }
+            ),
+            onDismiss = { quickActionDelivery = null }
+        )
+    }
+
+    if (showBulkDeleteDialog) {
+        val bulkTotal = remember(selectedDeliveryIds, deliveries) {
+            deliveries.filter { it.id in selectedDeliveryIds }.sumOf { it.totalAmount }
         }
+        BulkDeleteConfirmationDialog(
+            entityLabel = "Deliveries",
+            count = selectedDeliveryIds.size,
+            totalAmount = bulkTotal,
+            onConfirm = {
+                viewModel.deleteDeliveriesBulk(selectedDeliveryIds)
+                selectedDeliveryIds = emptySet()
+                isSelectionMode = false
+                showBulkDeleteDialog = false
+            },
+            onDismiss = { showBulkDeleteDialog = false }
+        )
+    }
+
+    if (activeAiAlert != null) {
+        AiAlertDetailDialog(
+            alert = activeAiAlert!!,
+            settings = aiSettings,
+            onToggleLanguage = { viewModel.toggleAiLanguage() },
+            onApplyFix = { alert -> viewModel.applyAiAlertFix(alert) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onDismiss = { activeAiAlert = null }
+        )
     }
 
     // LIVE DELIVERY DETAIL DIALOG (Auto-reflects edits & installment payments)
@@ -529,15 +903,20 @@ fun DeliveriesListScreen(
     }
     if (selectedDelivery != null) {
         val del = selectedDelivery
-        LaunchedEffect(del.id) {
+        LaunchedEffect(del.id, currentUser.id, currentUser.uid) {
             viewModel.recordTransactionViewed("delivery", del.id)
+        }
+        val mergedDeliveryViewers = remember(del.id, del.viewedBy, transactionViews) {
+            viewModel.getMergedViewersForTransaction("delivery", del.id, del.viewedBy, transactionViews)
         }
         var showDeliveryViewers by remember(del.id) { mutableStateOf(false) }
 
         if (showDeliveryViewers && isAdminUser) {
             TransactionViewersDialog(
                 title = "Delivery ${del.deliveryNumber} • ${del.customerName}",
-                viewedBy = del.viewedBy,
+                viewedBy = mergedDeliveryViewers,
+                allUsers = userAccounts,
+                requiredModule = AppModule.DELIVERIES,
                 onDismiss = { showDeliveryViewers = false }
             )
         }
@@ -747,7 +1126,8 @@ fun DeliveriesListScreen(
                 ) {
                     if (isAdminUser) {
                         AdminSeenEyeBadge(
-                            viewedBy = del.viewedBy,
+                            viewedBy = mergedDeliveryViewers,
+                            totalEligibleUsers = eligibleDeliveryViewersCount,
                             onClick = { showDeliveryViewers = true }
                         )
                     }
@@ -1007,7 +1387,9 @@ fun DeliveriesListScreen(
             EditMetadataBadge(
                 lastEditedAt = del.lastEditedAt,
                 lastEditedBy = del.lastEditedBy,
-                lastEditNote = del.lastEditNote
+                lastEditNote = del.lastEditNote,
+                editHistory = del.editHistory,
+                recordTitle = "${del.deliveryNumber} • ${del.customerName}"
             )
         }
     }
@@ -1067,14 +1449,14 @@ fun DeliveriesListScreen(
         )
     }
 
-    // Pay Now Dialog for Credit / Partial Credit Deliveries (supports partial installments, full payment & manual payment date)
+    // Pay Now Dialog for Credit / Partial Credit Deliveries (supports partial installments, discount, full payment & manual payment date)
     if (deliveryForDirectPayment != null) {
         val targetDel = deliveryForDirectPayment!!
         DirectReceivePaymentDialog(
             delivery = targetDel,
             onDismiss = { deliveryForDirectPayment = null },
-            onConfirm = { amount, method, paymentDate ->
-                viewModel.markDeliveryAsPaid(targetDel.id, amount, method, paymentDate)
+            onConfirm = { amount, discount, method, paymentDate ->
+                viewModel.markDeliveryAsPaid(targetDel.id, amount, method, paymentDate, discount)
                 deliveryForDirectPayment = null
             }
         )
@@ -1724,6 +2106,7 @@ private fun EmptyDeliverySectionCard(message: String) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DeliveryCardItem(
     delivery: Delivery,
@@ -1733,7 +2116,15 @@ private fun DeliveryCardItem(
     isViewOnly: Boolean,
     isNew: Boolean = false,
     onDismissNew: () -> Unit = {},
+    isEdited: Boolean = false,
+    onDismissEdited: () -> Unit = {},
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    aiAlerts: List<AiAlertItem> = emptyList(),
+    aiSettings: AiSettings = AiSettings(),
+    onOpenAiAlert: (AiAlertItem) -> Unit = {},
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onSharePdf: () -> Unit,
     onMarkClear: () -> Unit = {},
     onReceivePayment: (Delivery) -> Unit,
@@ -1759,22 +2150,34 @@ private fun DeliveryCardItem(
         }
     }
 
+    val defaultBorder = when {
+        isSelected -> BorderStroke(1.8.dp, WaterNavyPrimary)
+        isCredit -> BorderStroke(1.dp, WarningOrange.copy(alpha = 0.45f))
+        else -> BorderStroke(0.6.dp, BorderLight.copy(alpha = 0.8f))
+    }
+    val baseContainer = if (isSelected) WaterSkyLight.copy(alpha = 0.65f) else Color.White
     Card(
-        shape = RoundedCornerShape(9.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = if (isCredit) androidx.compose.foundation.BorderStroke(1.dp, WarningOrange.copy(alpha = 0.45f)) else null,
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(10.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) baseContainer else aiAuditCardContainerColor(aiAlerts, aiSettings, baseContainer)
+        ),
+        border = if (isSelected) defaultBorder else aiAuditCardBorder(aiAlerts, aiSettings, defaultBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 2.5.dp else 1.dp),
         modifier = modifier
-            .clickable { onClick() }
+            .clip(RoundedCornerShape(10.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .testTag("delivery_card_${delivery.id}")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 9.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Row 1: Voucher # + NEW Badge (for other users) + Customer Name + Amount
+            // Row 1: Selection Check + Voucher # + NEW Badge + Customer Name + Inline AI Indicators + Amount
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1784,6 +2187,10 @@ private fun DeliveryCardItem(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
+                    CardSelectionIndicator(
+                        isSelectionMode = isSelectionMode,
+                        isSelected = isSelected
+                    )
                     Surface(
                         shape = RoundedCornerShape(5.dp),
                         color = WaterSkyLight
@@ -1805,6 +2212,13 @@ private fun DeliveryCardItem(
                             modifier = Modifier.testTag("new_delivery_badge_${delivery.id}")
                         )
                     }
+                    if (isEdited) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        EditedItemBadge(
+                            onClick = onDismissEdited,
+                            modifier = Modifier.testTag("edited_delivery_badge_${delivery.id}")
+                        )
+                    }
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = delivery.customerName,
@@ -1817,16 +2231,26 @@ private fun DeliveryCardItem(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
-                Text(
-                    text = "Rs. ${delivery.totalAmount.toInt()}",
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 11.5.sp,
-                    color = WaterNavyPrimary,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    InlineAiRowIndicators(
+                        alerts = aiAlerts,
+                        settings = aiSettings,
+                        onOpenAlert = onOpenAiAlert
+                    )
+                    Text(
+                        text = "Rs. ${delivery.totalAmount.toInt()}",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 11.5.sp,
+                        color = WaterNavyPrimary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
 
             // Row 2: Items + Empties + Area/Date | Status + Due
@@ -2025,23 +2449,38 @@ private fun DetailIconActionButton(
     }
 }
 
+private data class PendingDirectPayData(
+    val amount: Double,
+    val discount: Double,
+    val method: PaymentMethod,
+    val paymentDate: String
+)
+
 @Composable
 fun DirectReceivePaymentDialog(
     delivery: Delivery,
     onDismiss: () -> Unit,
-    onConfirm: (amount: Double, method: PaymentMethod, paymentDate: String) -> Unit
+    onConfirm: (amount: Double, discount: Double, method: PaymentMethod, paymentDate: String) -> Unit
 ) {
     val remainingDue = (delivery.totalAmount - delivery.paymentCollected).coerceAtLeast(0.0)
     val todayDateStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
     var paymentDate by remember { mutableStateOf(todayDateStr) }
     var amountText by remember { mutableStateOf(remainingDue.toInt().toString()) }
+    var discountText by remember { mutableStateOf("") }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.CASH) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
-    var pendingPayConfirm by remember { mutableStateOf<Triple<Double, PaymentMethod, String>?>(null) }
+    var pendingPayConfirm by remember { mutableStateOf<PendingDirectPayData?>(null) }
+
+    val parsedAmount = amountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val parsedDiscount = discountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val totalSettled = parsedAmount + parsedDiscount
+    val remainingAfterPay = (remainingDue - totalSettled).coerceAtLeast(0.0)
 
     if (pendingPayConfirm != null) {
-        val (confirmAmt, confirmMethod, confirmDate) = pendingPayConfirm!!
+        val confirm = pendingPayConfirm!!
+        val discTextEn = if (confirm.discount > 0.0) " + Discount Rs. ${confirm.discount.toInt()}" else ""
+        val discTextUr = if (confirm.discount > 0.0) " (رعایت Rs. ${confirm.discount.toInt()})" else ""
         AlertDialog(
             onDismissRequest = { pendingPayConfirm = null },
             containerColor = Color.White,
@@ -2049,7 +2488,7 @@ fun DirectReceivePaymentDialog(
             title = { Text("Confirm Payment?", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = SuccessGreen) },
             text = {
                 Text(
-                    text = "Receive Rs. ${confirmAmt.toInt()} (${if (confirmMethod == PaymentMethod.CASH) "Cash" else "Online"}) on $confirmDate from ${delivery.customerName} for Delivery ${delivery.deliveryNumber}?\n\nکیا آپ واقعی تاریخ $confirmDate کو Rs. ${confirmAmt.toInt()} وصولی کی تصدیق کرتے ہیں؟",
+                    text = "Receive Rs. ${confirm.amount.toInt()}$discTextEn (${if (confirm.method == PaymentMethod.CASH) "Cash" else "Online"}) on ${confirm.paymentDate} from ${delivery.customerName} for Delivery ${delivery.deliveryNumber}?\n\nکیا آپ واقعی تاریخ ${confirm.paymentDate} کو Rs. ${confirm.amount.toInt()}$discTextUr وصولی کی تصدیق کرتے ہیں؟",
                     fontSize = 11.sp,
                     color = TextPrimaryDark
                 )
@@ -2060,7 +2499,7 @@ fun DirectReceivePaymentDialog(
                         if (!isSubmitting) {
                             isSubmitting = true
                             pendingPayConfirm = null
-                            onConfirm(confirmAmt, confirmMethod, confirmDate)
+                            onConfirm(confirm.amount, confirm.discount, confirm.method, confirm.paymentDate)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen, contentColor = Color.White),
@@ -2091,13 +2530,20 @@ fun DirectReceivePaymentDialog(
             Button(
                 onClick = {
                     if (isSubmitting) return@Button
-                    val amt = amountText.toDoubleOrNull() ?: 0.0
-                    if (amt <= 0.0) {
-                        errorMsg = "Enter amount greater than 0"
-                    } else if (amt > remainingDue) {
-                        errorMsg = "Amount cannot exceed due Rs. ${remainingDue.toInt()}"
+                    val amt = amountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    val disc = discountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    val settled = amt + disc
+                    if (settled <= 0.0) {
+                        errorMsg = "Enter payment amount or discount greater than 0"
+                    } else if (settled > remainingDue + 0.01) {
+                        errorMsg = "Amount + Discount cannot exceed due Rs. ${remainingDue.toInt()}"
                     } else {
-                        pendingPayConfirm = Triple(amt, selectedMethod, paymentDate.ifBlank { todayDateStr })
+                        pendingPayConfirm = PendingDirectPayData(
+                            amount = amt,
+                            discount = disc,
+                            method = selectedMethod,
+                            paymentDate = paymentDate.ifBlank { todayDateStr }
+                        )
                     }
                 },
                 enabled = !isSubmitting,
@@ -2131,25 +2577,80 @@ fun DirectReceivePaymentDialog(
             onDateSelected = { paymentDate = it }
         )
 
-        CompactFormTextField(
-            value = amountText,
-            onValueChange = {
-                amountText = it.filter { ch -> ch.isDigit() }
-                errorMsg = null
-            },
-            label = "Amount Received (Partial or Full)*",
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            height = 40.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("direct_payment_amount_input")
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CompactFormTextField(
+                value = amountText,
+                onValueChange = {
+                    amountText = it.filter { ch -> ch.isDigit() }
+                    errorMsg = null
+                },
+                label = "Amount Received*",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                height = 40.dp,
+                modifier = Modifier
+                    .weight(1.2f)
+                    .testTag("direct_payment_amount_input")
+            )
+
+            CompactFormTextField(
+                value = discountText,
+                onValueChange = { raw ->
+                    val filtered = raw.filter { ch -> ch.isDigit() }
+                    discountText = filtered
+                    val newDisc = filtered.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    val curAmt = amountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    if (newDisc <= remainingDue && curAmt + newDisc > remainingDue) {
+                        amountText = (remainingDue - newDisc).coerceAtLeast(0.0).toInt().toString()
+                    }
+                    errorMsg = null
+                },
+                label = "Discount (رعایت)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                height = 40.dp,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("direct_payment_discount_input")
+            )
+        }
+
+        if (parsedDiscount > 0.0) {
+            Surface(
+                shape = RoundedCornerShape(7.dp),
+                color = Color(0xFFFFF7ED),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Settled: Rs.${totalSettled.toInt()} (Disc: Rs.${parsedDiscount.toInt()})",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF9A3412)
+                    )
+                    Text(
+                        text = if (remainingAfterPay <= 0.01) "Full Clear ✓" else "Rem: Rs.${remainingAfterPay.toInt()}",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (remainingAfterPay <= 0.01) SuccessGreen else ErrorRed
+                    )
+                }
+            }
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Surface(
                 shape = RoundedCornerShape(6.dp),
                 color = WaterSkyLight,
-                modifier = Modifier.weight(1f).height(28.dp).clickable { amountText = remainingDue.toInt().toString() }
+                modifier = Modifier.weight(1f).height(28.dp).clickable {
+                    val disc = discountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    amountText = (remainingDue - disc).coerceAtLeast(0.0).toInt().toString()
+                }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text("Full", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
@@ -2159,7 +2660,10 @@ fun DirectReceivePaymentDialog(
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = WaterSkyLight,
-                    modifier = Modifier.weight(1f).height(28.dp).clickable { amountText = (remainingDue / 2).toInt().toString() }
+                    modifier = Modifier.weight(1f).height(28.dp).clickable {
+                        val disc = discountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                        amountText = ((remainingDue - disc).coerceAtLeast(0.0) / 2).toInt().toString()
+                    }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text("50%", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)

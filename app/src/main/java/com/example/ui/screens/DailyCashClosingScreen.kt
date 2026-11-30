@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,20 +14,32 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.clickable
+import com.example.model.AiAlertItem
+import com.example.model.AiTargetType
 import com.example.model.AppModule
 import com.example.model.CashClosing
 import com.example.model.CashClosingSummary
 import com.example.model.PermissionAction
 import com.example.model.UserRole
+import com.example.ui.components.AiAlertDetailDialog
+import com.example.ui.components.InlineAiRowIndicators
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.aiAuditCardBorder
+import com.example.ui.components.aiAuditCardContainerColor
 import com.example.ui.theme.*
 import com.example.viewmodel.WaterPlantViewModel
+import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -38,9 +52,15 @@ fun DailyCashClosingScreen(
     val currentUser by viewModel.currentUser.collectAsState()
     val paymentsList by viewModel.payments.collectAsState()
     val expensesList by viewModel.expenses.collectAsState()
+    val deliveriesList by viewModel.deliveries.collectAsState()
     val previousClosings by viewModel.cashClosings.collectAsState()
-    val cashSummary: CashClosingSummary = remember(today, paymentsList, expensesList, previousClosings) {
+    val aiSettings by viewModel.aiSettings.collectAsState()
+    val allAiAlerts by viewModel.allAiAlerts.collectAsState()
+    val cashSummary: CashClosingSummary = remember(today, paymentsList, expensesList, deliveriesList, previousClosings) {
         viewModel.getDailyCashSummary(today)
+    }
+    val closingAiAlerts = remember(allAiAlerts) {
+        allAiAlerts.filter { it.targetType == AiTargetType.CASH_CLOSING }
     }
     val canApproveClosing = currentUser.role == UserRole.ADMIN ||
         viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.APPROVE)
@@ -49,6 +69,7 @@ fun DailyCashClosingScreen(
     var notes by remember { mutableStateOf("") }
     var closingToApprove by remember { mutableStateOf<CashClosing?>(null) }
     var closingToReject by remember { mutableStateOf<CashClosing?>(null) }
+    var activeAiAlert by remember { mutableStateOf<AiAlertItem?>(null) }
 
     val actualCash = actualCashText.toDoubleOrNull() ?: 0.0
     val difference = actualCash - cashSummary.expectedClosingCash
@@ -63,6 +84,59 @@ fun DailyCashClosingScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 0. LIVE CASH IN HAND NUMBER BOARD METER (Auto-adds payments, auto-deducts BOTH OPEX & CAPEX cash expenses)
+        item {
+            LiveCashInHandNumberBoard(
+                cashSummary = cashSummary,
+                today = today
+            )
+        }
+
+        // 0.5 AI ACCOUNTANT CASH CLOSING ALERTS (Unclosed day reminder / shortage / surplus)
+        if (aiSettings.enabled && closingAiAlerts.isNotEmpty()) {
+            items(closingAiAlerts, key = { it.id }) { alert ->
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = aiAuditCardContainerColor(listOf(alert), aiSettings, Color(0xFFFFF8E1))
+                    ),
+                    border = aiAuditCardBorder(listOf(alert), aiSettings, BorderStroke(1.dp, WarningAmber.copy(alpha = 0.55f))),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { activeAiAlert = alert }
+                        .testTag("cash_closing_ai_alert_${alert.id}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = alert.title(aiSettings.language),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WaterNavyDark
+                            )
+                            Text(
+                                text = alert.message(aiSettings.language),
+                                fontSize = 10.sp,
+                                color = TextPrimaryDark,
+                                lineHeight = 14.sp
+                            )
+                        }
+                        InlineAiRowIndicators(
+                            alerts = listOf(alert),
+                            settings = aiSettings,
+                            onOpenAlert = { activeAiAlert = it }
+                        )
+                    }
+                }
+            }
+        }
+
         // 1. Header Card with Formula Explanation
         item {
             Card(
@@ -659,6 +733,17 @@ fun DailyCashClosingScreen(
             }
         )
     }
+
+    if (activeAiAlert != null) {
+        AiAlertDetailDialog(
+            alert = activeAiAlert!!,
+            settings = aiSettings,
+            onToggleLanguage = { viewModel.toggleAiLanguage() },
+            onApplyFix = { alert -> viewModel.applyAiAlertFix(alert) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onDismiss = { activeAiAlert = null }
+        )
+    }
 }
 
 @Composable
@@ -688,3 +773,221 @@ fun CalculationRow(
         )
     }
 }
+
+@Composable
+private fun LiveCashInHandNumberBoard(
+    cashSummary: CashClosingSummary,
+    today: String
+) {
+    val numberFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    val liveCash = cashSummary.liveCashInHand
+    val isNonNegative = liveCash >= -0.01
+    val formattedLiveCash = remember(liveCash) {
+        val absRounded = kotlin.math.round(kotlin.math.abs(liveCash)).toLong()
+        val prefix = if (liveCash < -0.01) "-Rs. " else "Rs. "
+        prefix + numberFmt.format(absRounded)
+    }
+
+    val pulseTransition = rememberInfiniteTransition(label = "live_cash_pulse")
+    val liveDotAlpha by pulseTransition.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "live_dot_alpha"
+    )
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("live_cash_in_hand_board")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF071B30), Color(0xFF0E355A), Color(0xFF0A2540))
+                    )
+                )
+                .padding(14.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Top Bar: Title + Pulsing LIVE pill
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = WaterCyanBright.copy(alpha = 0.16f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccountBalanceWallet,
+                                contentDescription = "Cash in Hand Meter",
+                                tint = WaterCyanBright,
+                                modifier = Modifier
+                                    .padding(6.dp)
+                                    .size(18.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "CASH IN HAND METER",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.8.sp
+                            )
+                            Text(
+                                text = "موجودہ کیش میٹر (لائیو نمبر بورڈ)",
+                                color = WaterSkyLight.copy(alpha = 0.88f),
+                                fontSize = 9.5.sp
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFF10B981).copy(alpha = 0.22f),
+                        border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .alpha(liveDotAlpha)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF34D399))
+                            )
+                            Text(
+                                text = "LIVE • $today",
+                                color = Color(0xFFA7F3D0),
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.4.sp
+                            )
+                        }
+                    }
+                }
+
+                // Digital Number Board Display
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF04101E),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isNonNegative) Color(0xFF34D399).copy(alpha = 0.45f) else Color(0xFFF87171).copy(alpha = 0.55f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = formattedLiveCash,
+                            color = if (isNonNegative) Color(0xFF4ADE80) else Color(0xFFFCA5A5),
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.testTag("live_cash_in_hand_value")
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Opening + Cash In − Cash Expenses (OPEX & CAPEX)",
+                            color = WaterSkyLight.copy(alpha = 0.72f),
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                // Live 4-Metric Strip (Opening | +Cash In | -OPEX | -CAPEX)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LiveCashMiniTile(
+                        label = "Opening",
+                        value = "Rs.${numberFmt.format(cashSummary.openingCash.toLong())}",
+                        accentColor = WaterSkyLight,
+                        modifier = Modifier.weight(1f)
+                    )
+                    LiveCashMiniTile(
+                        label = "+ Cash In",
+                        value = "+${numberFmt.format(cashSummary.customerCashCollected.toLong())}",
+                        accentColor = Color(0xFF4ADE80),
+                        modifier = Modifier.weight(1f)
+                    )
+                    LiveCashMiniTile(
+                        label = "- OPEX",
+                        value = "-${numberFmt.format(cashSummary.liveOpexCashExpenses.toLong())}",
+                        accentColor = Color(0xFFFBBF24),
+                        modifier = Modifier.weight(1f)
+                    )
+                    LiveCashMiniTile(
+                        label = "- CAPEX",
+                        value = "-${numberFmt.format(cashSummary.liveCapexCashExpenses.toLong())}",
+                        accentColor = Color(0xFFF87171),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveCashMiniTile(
+    label: String,
+    value: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color.White.copy(alpha = 0.08f),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label,
+                color = WaterSkyLight.copy(alpha = 0.78f),
+                fontSize = 8.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = value,
+                color = accentColor,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1
+            )
+        }
+    }
+}
+

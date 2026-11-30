@@ -29,8 +29,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.*
+import com.example.ui.components.AiAlertDetailDialog
 import com.example.ui.components.CompactDropdownField
+import com.example.ui.components.InlineAiRowIndicators
 import com.example.ui.components.MobileFormDialog
+import com.example.ui.components.aiAuditCardBorder
+import com.example.ui.components.aiAuditCardContainerColor
 import com.example.ui.theme.*
 import com.example.viewmodel.WaterPlantViewModel
 import java.text.SimpleDateFormat
@@ -56,6 +60,8 @@ fun BottleStockSubTab(
     val customerAllocations by viewModel.customerAllocations.collectAsState()
     val movements by viewModel.bottleMovements.collectAsState()
     val allInventoryCategories by viewModel.allInventoryCategories.collectAsState()
+    val aiSettings by viewModel.aiSettings.collectAsState()
+    val allAiAlerts by viewModel.allAiAlerts.collectAsState()
 
     var showAddStockDialog by remember { mutableStateOf(false) }
     var showIssueBottleDialog by remember { mutableStateOf(false) }
@@ -66,6 +72,7 @@ fun BottleStockSubTab(
     var sizeToEdit by remember { mutableStateOf<BottleSize?>(null) }
     var sizeToDelete by remember { mutableStateOf<BottleSize?>(null) }
     var isMovementsExpanded by remember { mutableStateOf(false) }
+    var activeAiAlert by remember { mutableStateOf<AiAlertItem?>(null) }
 
     val activeSizes = remember(bottleSizes) { bottleSizes.filter { it.active } }
     val singleUseSizes = remember(activeSizes) {
@@ -174,11 +181,17 @@ fun BottleStockSubTab(
                     .filter { it.bottleSizeId == size.id }
                     .sumOf { it.emptyHeld }
 
+                val bottleAiAlerts = remember(allAiAlerts, size.id) {
+                    allAiAlerts.filter { it.targetType == AiTargetType.INVENTORY_BOTTLE && it.targetId == size.id }
+                }
                 UnifiedBottleSizeCard(
                     size = size,
                     inventory = inv,
                     inUseCount = inv.inUse,
                     canEditOrDelete = isAdmin,
+                    aiAlerts = bottleAiAlerts,
+                    aiSettings = aiSettings,
+                    onOpenAiAlert = { activeAiAlert = it },
                     onEditClick = { sizeToEdit = size },
                     onDeleteClick = { sizeToDelete = size }
                 )
@@ -281,6 +294,17 @@ fun BottleStockSubTab(
     }
 
     // --- DIALOGS ---
+
+    if (activeAiAlert != null) {
+        AiAlertDetailDialog(
+            alert = activeAiAlert!!,
+            settings = aiSettings,
+            onToggleLanguage = { viewModel.toggleAiLanguage() },
+            onApplyFix = { alert -> viewModel.applyAiAlertFix(alert) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onDismiss = { activeAiAlert = null }
+        )
+    }
 
     // A. Add Stock Form
     if (showAddStockDialog) {
@@ -544,6 +568,9 @@ fun UnifiedBottleSizeCard(
     inventory: BottleInventory,
     inUseCount: Int,
     canEditOrDelete: Boolean,
+    aiAlerts: List<AiAlertItem> = emptyList(),
+    aiSettings: AiSettings = AiSettings(),
+    onOpenAiAlert: (AiAlertItem) -> Unit = {},
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -554,11 +581,25 @@ fun UnifiedBottleSizeCard(
 
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = aiAuditCardContainerColor(aiAlerts, aiSettings, Color.White)),
+        border = aiAuditCardBorder(aiAlerts, aiSettings, null),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
+            if (aiSettings.enabled && aiAlerts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    InlineAiRowIndicators(
+                        alerts = aiAlerts,
+                        settings = aiSettings,
+                        onOpenAlert = onOpenAiAlert
+                    )
+                }
+            }
             // Card Header: Bottle Name + Usage Type Badge + Edit & Delete Icon Buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),

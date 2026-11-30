@@ -64,5 +64,10 @@ data class CashClosingSummary(
     val excludedInvestmentExpenses: Double = 0.0,
     val cashRefunds: Double = 0.0,
     val dailyNetReceivedAfterOpex: Double = totalReceivedAmount - opexFromSaleExpenses,
-    val expectedClosingCash: Double = 0.0
+    val expectedClosingCash: Double = 0.0,
+    // Live Cash in Hand Number Board Meter: deducts BOTH OPEX and CAPEX cash expenses immediately
+    val liveOpexCashExpenses: Double = cashExpenses,
+    val liveCapexCashExpenses: Double = 0.0,
+    val liveAllCashExpenses: Double = liveOpexCashExpenses + liveCapexCashExpenses,
+    val liveCashInHand: Double = openingCash + customerCashCollected + otherCashIncome - liveAllCashExpenses - cashRefunds
 )

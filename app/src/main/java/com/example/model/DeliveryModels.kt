@@ -22,7 +22,26 @@ data class DeliveryItem(
 data class RecordViewEntry(
     val userId: String = "",
     val userName: String = "",
+    val userRole: String = "",
     val viewedAt: Long = System.currentTimeMillis()
+)
+
+data class TransactionViewReceipt(
+    val id: String = "", // "${recordType}_${recordId}__${safeUserId}"
+    val recordType: String = "", // "delivery" or "expense"
+    val recordId: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userRole: String = "",
+    val viewedAt: Long = System.currentTimeMillis()
+)
+
+data class RecordEditHistoryEntry(
+    val editedAt: Long = System.currentTimeMillis(),
+    val editedBy: String = "",
+    val editedByUid: String = "",
+    val changes: List<String> = emptyList(),
+    val note: String = ""
 )
 
 data class Delivery(
@@ -55,7 +74,9 @@ data class Delivery(
     val createdAt: Long = System.currentTimeMillis(),
     val lastEditedAt: Long = 0L,
     val lastEditedBy: String = "",
+    val lastEditedByUid: String = "",
     val lastEditNote: String = "",
+    val editHistory: List<RecordEditHistoryEntry> = emptyList(),
     val viewedBy: List<RecordViewEntry> = emptyList()
 )
 

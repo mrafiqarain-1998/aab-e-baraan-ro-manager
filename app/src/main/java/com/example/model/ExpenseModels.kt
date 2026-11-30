@@ -40,6 +40,7 @@ data class Expense(
     val amount: Double = 0.0,
     val paymentMethod: PaymentMethod = PaymentMethod.CASH, // Cash or Bank/Online
     val paymentSource: PaymentSource = PaymentSource.PAY_FROM_SALE,
+    val expensePeriod: String = "DAILY", // "DAILY" or "MONTHLY"
     val payee: String = "",
     val notes: String = "",
     val enteredBy: String = "",
@@ -64,7 +65,9 @@ data class Expense(
     val staffMemberName: String = "",
     val lastEditedAt: Long = 0L,
     val lastEditedBy: String = "",
+    val lastEditedByUid: String = "",
     val lastEditNote: String = "",
+    val editHistory: List<RecordEditHistoryEntry> = emptyList(),
     val viewedBy: List<RecordViewEntry> = emptyList()
 ) {
     /**

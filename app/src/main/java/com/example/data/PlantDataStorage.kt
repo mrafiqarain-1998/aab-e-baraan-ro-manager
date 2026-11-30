@@ -606,6 +606,52 @@ class PlantDataStorage(private val context: Context) {
         }
     }
 
+    fun saveAiSettings(settings: AiSettings) {
+        try {
+            val json = moshi.adapter(AiSettings::class.java).toJson(settings)
+            File(context.filesDir, "db_ai_settings.json").writeText(json)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error saving AI settings", e)
+        }
+    }
+
+    fun loadAiSettings(): AiSettings {
+        return try {
+            val f = File(context.filesDir, "db_ai_settings.json")
+            if (f.exists()) moshi.adapter(AiSettings::class.java).fromJson(f.readText()) ?: AiSettings()
+            else AiSettings()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error loading AI settings", e)
+            AiSettings()
+        }
+    }
+
+    fun saveGestureSettings(settings: GestureShortcutSettings) {
+        try {
+            val json = moshi.adapter(GestureShortcutSettings::class.java).toJson(settings)
+            File(context.filesDir, "db_gesture_settings.json").writeText(json)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error saving gesture settings", e)
+        }
+    }
+
+    fun loadGestureSettings(): GestureShortcutSettings {
+        return try {
+            val f = File(context.filesDir, "db_gesture_settings.json")
+            if (f.exists()) moshi.adapter(GestureShortcutSettings::class.java).fromJson(f.readText()) ?: GestureShortcutSettings()
+            else GestureShortcutSettings()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error loading gesture settings", e)
+            GestureShortcutSettings()
+        }
+    }
+
+    fun saveTransactionViews(list: List<TransactionViewReceipt>) =
+        saveList("db_transaction_views.json", list, TransactionViewReceipt::class.java)
+
+    fun loadTransactionViews(): List<TransactionViewReceipt> =
+        loadList("db_transaction_views.json", TransactionViewReceipt::class.java).orEmpty()
+
     companion object {
         private const val TAG = "PlantDataStorage"
     }

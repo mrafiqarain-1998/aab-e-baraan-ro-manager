@@ -78,6 +78,15 @@ class WaterPlantRepository private constructor(private val context: Context) {
     private val _seenRecordKeys = MutableStateFlow<Set<String>>(emptySet())
     val seenRecordKeys: StateFlow<Set<String>> = _seenRecordKeys.asStateFlow()
 
+    private val _aiSettings = MutableStateFlow(storage.loadAiSettings())
+    val aiSettings: StateFlow<AiSettings> = _aiSettings.asStateFlow()
+
+    private val _gestureSettings = MutableStateFlow(storage.loadGestureSettings())
+    val gestureSettings: StateFlow<GestureShortcutSettings> = _gestureSettings.asStateFlow()
+
+    private val _transactionViews = MutableStateFlow(storage.loadTransactionViews())
+    val transactionViews: StateFlow<List<TransactionViewReceipt>> = _transactionViews.asStateFlow()
+
     private fun currentUserSeenBucketKey(profile: UserProfile = _currentUser.value): String {
         return profile.id.ifBlank { profile.uid }.ifBlank { profile.username }.trim().lowercase().ifBlank { "default" }
     }
@@ -88,14 +97,59 @@ class WaterPlantRepository private constructor(private val context: Context) {
         _seenRecordKeys.value = storage.loadSeenRecordKeys(bucket)
     }
 
-    fun markRecordSeen(type: String, recordId: String) {
+    fun markRecordSeen(type: String, recordId: String, lastEditedAt: Long = 0L) {
         if (recordId.isBlank()) return
-        val key = "${type.trim().lowercase()}:$recordId"
+        val normalizedType = type.trim().lowercase()
+        val newKey = "$normalizedType:$recordId"
+        val editKey = if (lastEditedAt > 0L) "edited:$normalizedType:$recordId:$lastEditedAt" else null
         val currentSet = _seenRecordKeys.value
-        if (key in currentSet) return
-        val updated = currentSet + key
+        val needsNew = newKey !in currentSet
+        val needsEdit = editKey != null && editKey !in currentSet
+        if (!needsNew && !needsEdit) return
+        var updated = currentSet
+        if (needsNew) updated = updated + newKey
+        if (needsEdit && editKey != null) updated = updated + editKey
         _seenRecordKeys.value = updated
         storage.saveSeenRecordKeys(currentUserSeenBucketKey(), updated)
+    }
+
+    fun markRecordEditSeen(type: String, recordId: String, lastEditedAt: Long) {
+        if (recordId.isBlank() || lastEditedAt <= 0L) return
+        val editKey = "edited:${type.trim().lowercase()}:$recordId:$lastEditedAt"
+        val currentSet = _seenRecordKeys.value
+        if (editKey in currentSet) return
+        val updated = currentSet + editKey
+        _seenRecordKeys.value = updated
+        storage.saveSeenRecordKeys(currentUserSeenBucketKey(), updated)
+    }
+
+    fun isRecordEditedUnseenForCurrentUser(
+        type: String,
+        recordId: String,
+        lastEditedAt: Long,
+        lastEditedByUid: String,
+        lastEditedByName: String,
+        seenKeys: Set<String> = _seenRecordKeys.value,
+        user: UserProfile = _currentUser.value
+    ): Boolean {
+        if (recordId.isBlank() || lastEditedAt <= 0L) return false
+        val editKey = "edited:${type.trim().lowercase()}:$recordId:$lastEditedAt"
+        if (editKey in seenKeys) return false
+
+        // Editor must not see the "EDITED" badge on their own edit (mirrors "NEW" badge behavior)
+        val userIds = setOf(user.id.trim(), user.uid.trim()).filter { it.isNotBlank() }
+        if (lastEditedByUid.isNotBlank() && userIds.any { it.equals(lastEditedByUid.trim(), ignoreCase = true) }) {
+            return false
+        }
+        val userNames = setOf(user.name.trim(), user.username.trim()).filter { it.isNotBlank() }
+        if (lastEditedByUid.isBlank() && lastEditedByName.isNotBlank() && userNames.any { it.equals(lastEditedByName.trim(), ignoreCase = true) }) {
+            return false
+        }
+
+        if (lastEditedByUid.isNotBlank()) return true
+
+        val baseline = storage.getOrInitSeenBaselineMillis(currentUserSeenBucketKey(user))
+        return lastEditedAt >= baseline
     }
 
     fun isRecordNewForCurrentUser(
@@ -2045,17 +2099,55 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val existing = _customers.value.find { it.id == customer.id }
         val now = System.currentTimeMillis()
         val editorName = _currentUser.value.name.ifBlank { _currentUser.value.username }
+        val editorUid = _currentUser.value.id.ifBlank { _currentUser.value.uid }
+        val diffParts = mutableListOf<String>()
+        if (existing != null) {
+            if (existing.name != customer.name) diffParts.add("Name: ${existing.name} → ${customer.name}")
+            if (existing.phone != customer.phone) diffParts.add("Phone: ${existing.phone.ifBlank { "—" }} → ${customer.phone.ifBlank { "—" }}")
+            if (existing.whatsapp != customer.whatsapp) diffParts.add("WhatsApp: ${existing.whatsapp.ifBlank { "—" }} → ${customer.whatsapp.ifBlank { "—" }}")
+            if (existing.area != customer.area) diffParts.add("Area: ${existing.area.ifBlank { "—" }} → ${customer.area.ifBlank { "—" }}")
+            if (existing.address != customer.address) diffParts.add("Address: ${existing.address.ifBlank { "—" }} → ${customer.address.ifBlank { "—" }}")
+            if (kotlin.math.abs(existing.distanceKm - customer.distanceKm) > 0.001) {
+                diffParts.add("Distance: ${existing.distanceKm} km → ${customer.distanceKm} km")
+            }
+            if (existing.type != customer.type) diffParts.add("Type: ${existing.type.label} → ${customer.type.label}")
+            if (existing.paymentCycle != customer.paymentCycle) diffParts.add("Cycle: ${existing.paymentCycle.label} → ${customer.paymentCycle.label}")
+            if (kotlin.math.abs(existing.creditLimit - customer.creditLimit) > 0.01) {
+                diffParts.add("Credit Limit: Rs.${existing.creditLimit.toInt()} → Rs.${customer.creditLimit.toInt()}")
+            }
+            if (existing.active != customer.active) {
+                diffParts.add("Status: ${if (existing.active) "Active" else "Inactive"} → ${if (customer.active) "Active" else "Inactive"}")
+            }
+            if (kotlin.math.abs(existing.currentBalance - customer.currentBalance) > 0.01) {
+                diffParts.add("Balance: Rs.${existing.currentBalance.toInt()} → Rs.${customer.currentBalance.toInt()}")
+            }
+            if (existing.notes != customer.notes) diffParts.add("Notes updated")
+        }
+        val historyEntry = RecordEditHistoryEntry(
+            editedAt = now,
+            editedBy = editorName,
+            editedByUid = editorUid,
+            changes = diffParts.ifEmpty { listOf("Customer profile updated") }
+        )
         val preserved = if (existing != null) {
             customer.copy(
                 createdBy = customer.createdBy.ifBlank { existing.createdBy },
                 createdByUid = customer.createdByUid.ifBlank { existing.createdByUid },
                 createdAt = if (customer.createdAt > 0L) customer.createdAt else existing.createdAt,
                 lastEditedAt = now,
-                lastEditedBy = editorName
+                lastEditedBy = editorName,
+                lastEditedByUid = editorUid,
+                editHistory = existing.editHistory + historyEntry
             )
         } else {
-            customer.copy(lastEditedAt = now, lastEditedBy = editorName)
+            customer.copy(
+                lastEditedAt = now,
+                lastEditedBy = editorName,
+                lastEditedByUid = editorUid,
+                editHistory = listOf(historyEntry)
+            )
         }
+        markRecordEditSeen("customer", preserved.id, now)
         withSyncAction("Update Customer • ${preserved.name}") {
             _customers.value = _customers.value.map { if (it.id == preserved.id) preserved else it }
             storage.saveCustomers(_customers.value)
@@ -2939,11 +3031,15 @@ class WaterPlantRepository private constructor(private val context: Context) {
         manualAllocations: Map<String, Double>? = null,
         notes: String = "",
         receivedBy: String = _currentUser.value.name,
-        paymentDate: String? = null
+        paymentDate: String? = null,
+        discount: Double = 0.0
     ): Payment {
         if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.ADD)) throw IllegalStateException("Account cannot record payments")
         synchronized(mutationLock) {
             val customer = getCustomerById(customerId) ?: throw IllegalArgumentException("Customer not found")
+            val cleanAmount = amount.coerceAtLeast(0.0)
+            val cleanDiscount = discount.coerceAtLeast(0.0)
+            val totalSettlement = cleanAmount + cleanDiscount
             val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
             val effectivePaymentDate = paymentDate?.trim()?.takeIf { it.isNotBlank() } ?: todayStr
             val receiptNumber = "RCT-${_payments.value.size + 101}"
@@ -2953,7 +3049,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
             val finalAllocations = mutableListOf<PaymentAllocation>()
             val touchedDeliveryIds = mutableSetOf<String>()
             val manuallyTouchedInvoiceIds = mutableSetOf<String>()
-            var remainingPayment = amount
+            var remainingPayment = totalSettlement
 
             fun applyPaidToDeliveryMatching(deliveryId: String, invoiceId: String, addAmount: Double) {
                 if (addAmount <= 0.0) return
@@ -3048,8 +3144,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
             }
 
             val advanceCredited = remainingPayment.coerceAtLeast(0.0)
-            val updatedCustomer = customer.copy(currentBalance = customer.currentBalance - amount)
-            applyCustomerDeltaLocalAndCloud(updatedCustomer, mapOf("currentBalance" to -amount))
+            val updatedCustomer = customer.copy(currentBalance = customer.currentBalance - totalSettlement)
+            applyCustomerDeltaLocalAndCloud(updatedCustomer, mapOf("currentBalance" to -totalSettlement))
 
             val isAdmin = _currentUser.value.role == UserRole.ADMIN ||
                 _currentUser.value.isSuperAdmin ||
@@ -3060,7 +3156,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 receiptNumber = receiptNumber,
                 customerId = customerId,
                 customerName = customer.name,
-                amount = amount,
+                amount = cleanAmount,
+                discount = cleanDiscount,
                 paymentMethod = method,
                 allocations = finalAllocations,
                 advanceCredited = advanceCredited,
@@ -3097,11 +3194,18 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 }
             }
 
-            appendAuditLog(AuditActionType.CREATE, AppModule.PAYMENTS_BALANCES, paymentId, "$receiptNumber • ${customer.name}", updatedValue = "Rs. ${amount.toInt()} (${method.label})")
+            val discSuffix = if (cleanDiscount > 0.0) " + Disc Rs. ${cleanDiscount.toInt()}" else ""
+            appendAuditLog(
+                AuditActionType.CREATE,
+                AppModule.PAYMENTS_BALANCES,
+                paymentId,
+                "$receiptNumber • ${customer.name}",
+                updatedValue = "Rs. ${cleanAmount.toInt()}$discSuffix (${method.label})"
+            )
 
             addNotification(
                 "Payment Received",
-                "Received Rs. $amount from ${customer.name} via ${method.label}",
+                "Received Rs. ${cleanAmount.toInt()}$discSuffix from ${customer.name} via ${method.label}",
                 NotificationSeverity.SUCCESS
             )
 
@@ -3117,29 +3221,38 @@ class WaterPlantRepository private constructor(private val context: Context) {
     }
 
     /**
-     * Mark a delivery as Paid directly from UI, allocating payment to the delivery and customer ledger.
+     * Mark a delivery as Paid directly from UI, allocating payment (+ optional discount) to the delivery and customer ledger.
      */
     fun markDeliveryAsPaid(
         deliveryId: String,
         amountPaid: Double? = null,
         method: PaymentMethod = PaymentMethod.CASH,
-        paymentDate: String? = null
+        paymentDate: String? = null,
+        discount: Double = 0.0
     ): Boolean {
         if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.ADD)) return false
         synchronized(mutationLock) {
             val del = _deliveries.value.find { it.id == deliveryId } ?: return false
             val due = (del.totalAmount - del.paymentCollected).coerceAtLeast(0.0)
-            val payAmount = (amountPaid ?: due).coerceAtMost(due)
-            if (payAmount <= 0.0) return false
+            val cleanDiscount = discount.coerceIn(0.0, due)
+            val maxCashPayable = (due - cleanDiscount).coerceAtLeast(0.0)
+            val payAmount = (amountPaid ?: maxCashPayable).coerceIn(0.0, maxCashPayable)
+            val totalSettlement = payAmount + cleanDiscount
+            if (totalSettlement <= 0.0) return false
 
             val key = del.invoiceId.ifEmpty { "inv_${del.id}" }
             recordPayment(
                 customerId = del.customerId,
                 amount = payAmount,
                 method = method,
-                manualAllocations = mapOf(key to payAmount),
-                notes = "Direct payment for delivery ${del.deliveryNumber}",
-                paymentDate = paymentDate
+                manualAllocations = mapOf(key to totalSettlement),
+                notes = if (cleanDiscount > 0.0) {
+                    "Direct payment for delivery ${del.deliveryNumber} (Discount Rs. ${cleanDiscount.toInt()})"
+                } else {
+                    "Direct payment for delivery ${del.deliveryNumber}"
+                },
+                paymentDate = paymentDate,
+                discount = cleanDiscount
             )
             return true
         }
@@ -3147,47 +3260,117 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
     /**
      * Records that the currently logged-in user viewed a Delivery or Expense transaction in detail.
-     * Persisted locally and synced to cloud so Admin can inspect the Seen By list across devices.
+     * Uses an atomic per-user-per-record document under `transactionViews` so multiple users
+     * (Admin, Supervisor, Delivery Boy, Accountant, View-Only) NEVER overwrite each other's Seen status
+     * and never cause false conflicts on the main Delivery or Expense document.
      */
     fun recordTransactionViewed(type: String, recordId: String) {
         if (recordId.isBlank()) return
+        val normType = type.trim().lowercase(Locale.ENGLISH)
+        if (normType != "delivery" && normType != "expense") return
         val user = _currentUser.value
         val uid = user.id.ifBlank { user.uid }.ifBlank { user.username }.trim()
         val displayName = user.name.ifBlank { user.username }.ifBlank { "User" }.trim()
+        val roleName = user.role.displayName
         if (uid.isBlank()) return
 
+        val safeUid = RtdbSyncHelper.sanitizeKey(uid.lowercase(Locale.ENGLISH))
+        val safeRecId = RtdbSyncHelper.sanitizeKey(recordId)
+        val receiptId = "${normType}_${safeRecId}__${safeUid}"
         val now = System.currentTimeMillis()
+
         synchronized(mutationLock) {
-            when (type.lowercase(Locale.ENGLISH)) {
+            val existingReceipt = _transactionViews.value.find { it.id == receiptId }
+            if (existingReceipt != null &&
+                (now - existingReceipt.viewedAt) < 20_000L &&
+                existingReceipt.userName == displayName
+            ) {
+                return
+            }
+
+            val receipt = TransactionViewReceipt(
+                id = receiptId,
+                recordType = normType,
+                recordId = recordId,
+                userId = uid,
+                userName = displayName,
+                userRole = roleName,
+                viewedAt = now
+            )
+
+            val updatedViews = _transactionViews.value.filterNot { it.id == receiptId } + receipt
+            _transactionViews.value = updatedViews
+            storage.saveTransactionViews(updatedViews)
+            syncDocument("transactionViews", receiptId, receipt)
+
+            // Also update local Delivery/Expense viewedBy cache in memory without overwriting the remote Delivery/Expense doc
+            val newEntry = RecordViewEntry(
+                userId = uid,
+                userName = displayName,
+                userRole = roleName,
+                viewedAt = now
+            )
+            when (normType) {
                 "delivery" -> {
-                    val existing = _deliveries.value.find { it.id == recordId } ?: return
-                    val prevEntry = existing.viewedBy.find { it.userId == uid }
-                    // Avoid duplicate rapid writes within 30s if already recorded for this user
-                    if (prevEntry != null && (now - prevEntry.viewedAt) < 30_000L && prevEntry.userName == displayName) {
-                        return
+                    val existing = _deliveries.value.find { it.id == recordId }
+                    if (existing != null) {
+                        val merged = mergeViewEntries(existing.viewedBy, listOf(newEntry))
+                        val updatedDel = existing.copy(viewedBy = merged)
+                        _deliveries.value = _deliveries.value.map { if (it.id == recordId) updatedDel else it }
+                        storage.saveDeliveries(_deliveries.value)
                     }
-                    val updatedList = existing.viewedBy.filterNot { it.userId == uid } +
-                        RecordViewEntry(userId = uid, userName = displayName, viewedAt = now)
-                    val updatedDel = existing.copy(viewedBy = updatedList)
-                    _deliveries.value = _deliveries.value.map { if (it.id == recordId) updatedDel else it }
-                    storage.saveDeliveries(_deliveries.value)
-                    syncDocument("deliveries", recordId, updatedDel)
                 }
                 "expense" -> {
-                    val existing = _expenses.value.find { it.id == recordId } ?: return
-                    val prevEntry = existing.viewedBy.find { it.userId == uid }
-                    if (prevEntry != null && (now - prevEntry.viewedAt) < 30_000L && prevEntry.userName == displayName) {
-                        return
+                    val existing = _expenses.value.find { it.id == recordId }
+                    if (existing != null) {
+                        val merged = mergeViewEntries(existing.viewedBy, listOf(newEntry))
+                        val updatedExp = existing.copy(viewedBy = merged)
+                        _expenses.value = _expenses.value.map { if (it.id == recordId) updatedExp else it }
+                        storage.saveExpenses(_expenses.value)
                     }
-                    val updatedList = existing.viewedBy.filterNot { it.userId == uid } +
-                        RecordViewEntry(userId = uid, userName = displayName, viewedAt = now)
-                    val updatedExp = existing.copy(viewedBy = updatedList)
-                    _expenses.value = _expenses.value.map { if (it.id == recordId) updatedExp else it }
-                    storage.saveExpenses(_expenses.value)
-                    syncDocument("expenses", recordId, updatedExp)
                 }
             }
         }
+    }
+
+    private fun mergeViewEntries(
+        first: List<RecordViewEntry>,
+        second: List<RecordViewEntry>
+    ): List<RecordViewEntry> {
+        val byKey = linkedMapOf<String, RecordViewEntry>()
+        (first + second).forEach { entry ->
+            val key = entry.userId.trim().lowercase(Locale.ENGLISH)
+                .ifBlank { entry.userName.trim().lowercase(Locale.ENGLISH) }
+            if (key.isBlank()) return@forEach
+            val existing = byKey[key]
+            if (existing == null || entry.viewedAt >= existing.viewedAt) {
+                byKey[key] = entry.copy(
+                    userRole = entry.userRole.ifBlank { existing?.userRole.orEmpty() },
+                    userName = entry.userName.ifBlank { existing?.userName.orEmpty() }
+                )
+            }
+        }
+        return byKey.values.sortedByDescending { it.viewedAt }
+    }
+
+    fun getMergedViewersForTransaction(
+        type: String,
+        recordId: String,
+        legacyViewedBy: List<RecordViewEntry>,
+        receipts: List<TransactionViewReceipt> = _transactionViews.value
+    ): List<RecordViewEntry> {
+        val normType = type.trim().lowercase(Locale.ENGLISH)
+        val fromReceipts = receipts
+            .filter { it.recordType.equals(normType, ignoreCase = true) && it.recordId == recordId }
+            .map {
+                RecordViewEntry(
+                    userId = it.userId,
+                    userName = it.userName,
+                    userRole = it.userRole,
+                    viewedAt = it.viewedAt
+                )
+            }
+        return mergeViewEntries(legacyViewedBy, fromReceipts)
     }
 
     /**
@@ -7063,6 +7246,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
         if (updatedDelivery.paymentCollected > computedTotalAmount + 0.01) return@synchronized false
 
         val diffParts = mutableListOf<String>()
+        if (old.customerName != updatedDelivery.customerName && updatedDelivery.customerName.isNotBlank()) {
+            diffParts.add("Customer: ${old.customerName} → ${updatedDelivery.customerName}")
+        }
         if (old.date != updatedDelivery.date && updatedDelivery.date.isNotBlank()) {
             diffParts.add("Date: ${old.date} → ${updatedDelivery.date}")
         }
@@ -7071,6 +7257,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
         if (old.totalEmptyCollected != computedTotalEmpty) {
             diffParts.add("Empty Ret: ${old.totalEmptyCollected} → $computedTotalEmpty")
+        }
+        if (kotlin.math.abs(old.deliveryCharges - cleanCharges) > 0.01) {
+            diffParts.add("Delivery Charges: Rs.${old.deliveryCharges.toInt()} → Rs.${cleanCharges.toInt()}")
         }
         if (kotlin.math.abs(old.discount - cleanDiscount) > 0.01) {
             diffParts.add("Discount: Rs.${old.discount.toInt()} → Rs.${cleanDiscount.toInt()}")
@@ -7084,6 +7273,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
         if (old.paymentMethod != updatedDelivery.paymentMethod) {
             diffParts.add("Mode: ${old.paymentMethod} → ${updatedDelivery.paymentMethod}")
         }
+        if (old.notes.trim() != updatedDelivery.notes.trim()) {
+            diffParts.add("Note: ${old.notes.ifBlank { "—" }} → ${updatedDelivery.notes.ifBlank { "—" }}")
+        }
         val userReason = updatedDelivery.lastEditNote.trim()
         val autoSummary = diffParts.joinToString(" • ").ifBlank { "Details updated" }
         val combinedEditNote = if (userReason.isNotBlank() && !userReason.contains("→")) {
@@ -7094,6 +7286,17 @@ class WaterPlantRepository private constructor(private val context: Context) {
             autoSummary
         }
 
+        val now = System.currentTimeMillis()
+        val editorName = _currentUser.value.name.ifBlank { _currentUser.value.username }
+        val editorUid = _currentUser.value.id.ifBlank { _currentUser.value.uid }
+        val deliveryHistoryEntry = RecordEditHistoryEntry(
+            editedAt = now,
+            editedBy = editorName,
+            editedByUid = editorUid,
+            changes = diffParts.ifEmpty { listOf("Delivery details updated") },
+            note = if (userReason.isNotBlank() && !userReason.contains("→")) userReason else ""
+        )
+
         val normalizedUpdatedDelivery = updatedDelivery.copy(
             items = sanitizedNewItems,
             totalFullDelivered = computedTotalFull,
@@ -7103,10 +7306,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
             discount = cleanDiscount,
             totalAmount = computedTotalAmount,
             viewedBy = old.viewedBy,
-            lastEditedAt = System.currentTimeMillis(),
-            lastEditedBy = _currentUser.value.name.ifBlank { _currentUser.value.username },
-            lastEditNote = combinedEditNote
+            lastEditedAt = now,
+            lastEditedBy = editorName,
+            lastEditedByUid = editorUid,
+            lastEditNote = combinedEditNote,
+            editHistory = old.editHistory + deliveryHistoryEntry
         )
+        markRecordEditSeen("delivery", normalizedUpdatedDelivery.id, now)
 
         val oldRetFull = old.items.filter(::isItemReturnable).sumOf { it.quantity }
         val oldRetEmpty = old.items.filter(::isItemReturnable).sumOf { it.emptyCollected }
@@ -7632,11 +7838,20 @@ class WaterPlantRepository private constructor(private val context: Context) {
             if (old.date != baseExpense.date && baseExpense.date.isNotBlank()) {
                 expDiffParts.add("Date: ${old.date} → ${baseExpense.date}")
             }
+            if (old.expenseType != baseExpense.expenseType) {
+                expDiffParts.add("Type: ${old.expenseType.name} → ${baseExpense.expenseType.name}")
+            }
             if (old.categoryName != baseExpense.categoryName) {
                 expDiffParts.add("Cat: ${old.categoryName} → ${baseExpense.categoryName}")
             }
+            if (old.description.trim() != baseExpense.description.trim()) {
+                expDiffParts.add("Description: ${old.description.ifBlank { "—" }} → ${baseExpense.description.ifBlank { "—" }}")
+            }
             if (kotlin.math.abs(old.amount - baseExpense.amount) > 0.01) {
                 expDiffParts.add("Amt: Rs.${old.amount.toInt()} → Rs.${baseExpense.amount.toInt()}")
+            }
+            if (old.payee.trim() != baseExpense.payee.trim()) {
+                expDiffParts.add("Vendor: ${old.payee.ifBlank { "—" }} → ${baseExpense.payee.ifBlank { "—" }}")
             }
             if (old.paymentSource != baseExpense.paymentSource) {
                 val oldSrc = if (old.paymentSource == PaymentSource.PAY_FROM_SALE) "Sale" else "Investment"
@@ -7646,8 +7861,14 @@ class WaterPlantRepository private constructor(private val context: Context) {
             if (old.paymentMethod.isCash != baseExpense.paymentMethod.isCash) {
                 expDiffParts.add("Mode: ${if (old.paymentMethod.isCash) "Cash" else "Online"} → ${if (baseExpense.paymentMethod.isCash) "Cash" else "Online"}")
             }
+            if (old.invoiceNumber.trim() != baseExpense.invoiceNumber.trim()) {
+                expDiffParts.add("Bill #: ${old.invoiceNumber.ifBlank { "—" }} → ${baseExpense.invoiceNumber.ifBlank { "—" }}")
+            }
             if (isInvEdit && oldItems.size != baseExpense.effectiveInventoryItems.size) {
                 expDiffParts.add("Items: ${oldItems.size} → ${baseExpense.effectiveInventoryItems.size}")
+            }
+            if (old.notes.trim() != baseExpense.notes.trim()) {
+                expDiffParts.add("Note: ${old.notes.ifBlank { "—" }} → ${baseExpense.notes.ifBlank { "—" }}")
             }
             val userEditReason = updatedExpense.lastEditNote.trim()
             val autoExpSummary = expDiffParts.joinToString(" • ").ifBlank { "Voucher details updated" }
@@ -7659,12 +7880,26 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 autoExpSummary
             }
 
+            val now = System.currentTimeMillis()
+            val editorName = _currentUser.value.name.ifBlank { _currentUser.value.username }
+            val editorUid = _currentUser.value.id.ifBlank { _currentUser.value.uid }
+            val expHistoryEntry = RecordEditHistoryEntry(
+                editedAt = now,
+                editedBy = editorName,
+                editedByUid = editorUid,
+                changes = expDiffParts.ifEmpty { listOf("Expense voucher updated") },
+                note = if (userEditReason.isNotBlank() && !userEditReason.contains("→")) userEditReason else ""
+            )
+
             val finalExpense = baseExpense.copy(
                 viewedBy = old.viewedBy,
-                lastEditedAt = System.currentTimeMillis(),
-                lastEditedBy = _currentUser.value.name.ifBlank { _currentUser.value.username },
-                lastEditNote = combinedExpEditNote
+                lastEditedAt = now,
+                lastEditedBy = editorName,
+                lastEditedByUid = editorUid,
+                lastEditNote = combinedExpEditNote,
+                editHistory = old.editHistory + expHistoryEntry
             )
+            markRecordEditSeen("expense", finalExpense.id, now)
 
             _expenses.value = _expenses.value.map { if (it.id == finalExpense.id) finalExpense else it }
             storage.saveExpenses(_expenses.value)
@@ -7687,26 +7922,65 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
     }
 
-    // Update Payment (tracks lastEditedAt/lastEditedBy for audit visibility in detail view)
+    // Update Payment (tracks lastEditedAt/lastEditedBy & full editHistory for audit visibility in detail view)
     fun updatePayment(updatedPayment: Payment): Boolean = synchronized(mutationLock) {
         if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.EDIT)) return@synchronized false
         val old = _payments.value.find { it.id == updatedPayment.id } ?: return@synchronized false
-        val stampedPayment = updatedPayment.copy(
-            lastEditedAt = System.currentTimeMillis(),
-            lastEditedBy = _currentUser.value.name.ifBlank { _currentUser.value.username }
+        val now = System.currentTimeMillis()
+        val editorName = _currentUser.value.name.ifBlank { _currentUser.value.username }
+        val editorUid = _currentUser.value.id.ifBlank { _currentUser.value.uid }
+        val cleanNewAmount = updatedPayment.amount.coerceAtLeast(0.0)
+        val cleanNewDiscount = updatedPayment.discount.coerceAtLeast(0.0)
+        val payDiffParts = mutableListOf<String>()
+        if (old.date != updatedPayment.date && updatedPayment.date.isNotBlank()) {
+            payDiffParts.add("Date: ${old.date} → ${updatedPayment.date}")
+        }
+        if (kotlin.math.abs(old.amount - cleanNewAmount) > 0.01) {
+            payDiffParts.add("Amount: Rs.${old.amount.toInt()} → Rs.${cleanNewAmount.toInt()}")
+        }
+        if (kotlin.math.abs(old.discount - cleanNewDiscount) > 0.01) {
+            payDiffParts.add("Discount: Rs.${old.discount.toInt()} → Rs.${cleanNewDiscount.toInt()}")
+        }
+        if (old.paymentMethod != updatedPayment.paymentMethod) {
+            payDiffParts.add("Mode: ${old.paymentMethod.label} → ${updatedPayment.paymentMethod.label}")
+        }
+        if (old.notes.trim() != updatedPayment.notes.trim()) {
+            payDiffParts.add("Notes: ${old.notes.ifBlank { "—" }} → ${updatedPayment.notes.ifBlank { "—" }}")
+        }
+        val payHistoryEntry = RecordEditHistoryEntry(
+            editedAt = now,
+            editedBy = editorName,
+            editedByUid = editorUid,
+            changes = payDiffParts.ifEmpty { listOf("Payment details updated") }
         )
+        val stampedPayment = updatedPayment.copy(
+            amount = cleanNewAmount,
+            discount = cleanNewDiscount,
+            lastEditedAt = now,
+            lastEditedBy = editorName,
+            lastEditedByUid = editorUid,
+            editHistory = old.editHistory + payHistoryEntry
+        )
+        markRecordEditSeen("payment", stampedPayment.id, now)
         withSyncAction("Edit Payment ${stampedPayment.receiptNumber}") {
-            val amountDelta = stampedPayment.amount - old.amount
-            if (kotlin.math.abs(amountDelta) > 0.001) {
+            val settledDelta = (stampedPayment.amount + stampedPayment.discount) - (old.amount + old.discount)
+            if (kotlin.math.abs(settledDelta) > 0.001) {
                 getCustomerById(stampedPayment.customerId)?.let { cust ->
-                    val updatedCust = cust.copy(currentBalance = cust.currentBalance - amountDelta)
-                    applyCustomerDeltaLocalAndCloud(updatedCust, mapOf("currentBalance" to -amountDelta))
+                    val updatedCust = cust.copy(currentBalance = cust.currentBalance - settledDelta)
+                    applyCustomerDeltaLocalAndCloud(updatedCust, mapOf("currentBalance" to -settledDelta))
                 }
             }
             _payments.value = _payments.value.map { if (it.id == stampedPayment.id) stampedPayment else it }
             storage.savePayments(_payments.value)
             syncDocument("payments", stampedPayment.id, stampedPayment)
-            appendAuditLog(AuditActionType.UPDATE, AppModule.PAYMENTS_BALANCES, stampedPayment.id, "${stampedPayment.receiptNumber} • ${stampedPayment.customerName}", previousValue = "Rs. ${old.amount.toInt()}", updatedValue = "Rs. ${stampedPayment.amount.toInt()}")
+            appendAuditLog(
+                AuditActionType.UPDATE,
+                AppModule.PAYMENTS_BALANCES,
+                stampedPayment.id,
+                "${stampedPayment.receiptNumber} • ${stampedPayment.customerName}",
+                previousValue = "Rs. ${old.amount.toInt()}" + if (old.discount > 0) " + Disc Rs. ${old.discount.toInt()}" else "",
+                updatedValue = "Rs. ${stampedPayment.amount.toInt()}" + if (stampedPayment.discount > 0) " + Disc Rs. ${stampedPayment.discount.toInt()}" else ""
+            )
             true
         }
     }
@@ -7716,14 +7990,15 @@ class WaterPlantRepository private constructor(private val context: Context) {
         if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)) return@synchronized false
         val payment = _payments.value.find { it.id == paymentId } ?: return@synchronized false
         withSyncAction("Delete Payment ${payment.receiptNumber}") {
+            val totalReversal = payment.amount + payment.discount
             val customer = getCustomerById(payment.customerId)
             if (customer != null) {
                 val updatedCust = customer.copy(
-                    currentBalance = customer.currentBalance + payment.amount
+                    currentBalance = customer.currentBalance + totalReversal
                 )
                 applyCustomerDeltaLocalAndCloud(
                     updatedCust,
-                    mapOf("currentBalance" to payment.amount)
+                    mapOf("currentBalance" to totalReversal)
                 )
             }
             // Revert linked invoices and deliveries so Dues / Delivery List / Detail stay 100% consistent
@@ -7892,6 +8167,15 @@ class WaterPlantRepository private constructor(private val context: Context) {
             .sumOf { it.amount }
 
         val cashRefunds = 0.0
+        // Live Cash in Hand Meter: deducts BOTH OPEX and CAPEX cash expenses immediately
+        val liveOpexCashExpenses = dayExpenses
+            .filter { it.expenseType == ExpenseType.OPEX && it.paymentMethod.isCash }
+            .sumOf { it.amount }
+        val liveCapexCashExpenses = dayExpenses
+            .filter { it.expenseType == ExpenseType.CAPEX && it.paymentMethod.isCash }
+            .sumOf { it.amount }
+        val liveAllCashExpenses = liveOpexCashExpenses + liveCapexCashExpenses
+
         // Previous closing must strictly come from a day BEFORE `date`.
         // Carry forward rule:
         // - If balanced OR Admin APPROVED the difference -> carry forward actualClosingCash (physical drawer cash)
@@ -7903,6 +8187,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
         val dailyNetReceived = totalReceived - opexFromSaleExpenses
         val expected = openingCash + cashCollected + otherCashIncome - cashExpenses - cashRefunds
+        val liveCashInHand = openingCash + cashCollected + otherCashIncome - liveAllCashExpenses - cashRefunds
 
         return CashClosingSummary(
             date = date,
@@ -7917,7 +8202,11 @@ class WaterPlantRepository private constructor(private val context: Context) {
             excludedInvestmentExpenses = excludedInvestment,
             cashRefunds = cashRefunds,
             dailyNetReceivedAfterOpex = dailyNetReceived,
-            expectedClosingCash = expected
+            expectedClosingCash = expected,
+            liveOpexCashExpenses = liveOpexCashExpenses,
+            liveCapexCashExpenses = liveCapexCashExpenses,
+            liveAllCashExpenses = liveAllCashExpenses,
+            liveCashInHand = liveCashInHand
         )
     }
 
@@ -8703,8 +8992,15 @@ class WaterPlantRepository private constructor(private val context: Context) {
                                     TransactionNotificationHelper.markAlreadyNotified(context.applicationContext, "delivery", del.id, del.createdAt)
                                 }
                             }
-                            _deliveries.value = list
-                            storage.saveDeliveries(list)
+                            val localById = _deliveries.value.associateBy { it.id }
+                            val mergedList = list.map { del ->
+                                val prev = localById[del.id]
+                                if (prev != null && prev.viewedBy.isNotEmpty()) {
+                                    del.copy(viewedBy = mergeViewEntries(prev.viewedBy, del.viewedBy))
+                                } else del
+                            }
+                            _deliveries.value = mergedList
+                            storage.saveDeliveries(mergedList)
                         },
                         markConnectedOnSuccess = true
                     )
@@ -8793,9 +9089,46 @@ class WaterPlantRepository private constructor(private val context: Context) {
                                     TransactionNotificationHelper.markAlreadyNotified(context.applicationContext, "expense", exp.id, exp.createdAt)
                                 }
                             }
-                            _expenses.value = list
-                            storage.saveExpenses(list)
+                            val localExpById = _expenses.value.associateBy { it.id }
+                            val mergedExps = list.map { exp ->
+                                val prev = localExpById[exp.id]
+                                if (prev != null && prev.viewedBy.isNotEmpty()) {
+                                    exp.copy(viewedBy = mergeViewEntries(prev.viewedBy, exp.viewedBy))
+                                } else exp
+                            }
+                            _expenses.value = mergedExps
+                            storage.saveExpenses(mergedExps)
                         },
+                        markConnectedOnSuccess = true
+                    )
+                }
+
+                // Multi-user Transaction Seen Receipts (race-free per-user docs)
+                if (hasPermission(AppModule.DELIVERIES, PermissionAction.VIEW) ||
+                    hasPermission(AppModule.EXPENSES, PermissionAction.VIEW)
+                ) {
+                    attachCollectionListener(
+                        db = db,
+                        collection = "transactionViews",
+                        clazz = TransactionViewReceipt::class.java,
+                        currentLocalProvider = { _transactionViews.value },
+                        idExtractor = { it.id },
+                        onApplyList = { remoteList ->
+                            val mergedMap = linkedMapOf<String, TransactionViewReceipt>()
+                            _transactionViews.value.forEach { if (it.id.isNotBlank()) mergedMap[it.id] = it }
+                            remoteList.forEach { rec ->
+                                if (rec.id.isNotBlank()) {
+                                    val prev = mergedMap[rec.id]
+                                    if (prev == null || rec.viewedAt >= prev.viewedAt) {
+                                        mergedMap[rec.id] = rec
+                                    }
+                                }
+                            }
+                            val merged = mergedMap.values.toList()
+                            _transactionViews.value = merged
+                            storage.saveTransactionViews(merged)
+                        },
+                        allowEmptyOverwriteAfterLoad = false,
                         markConnectedOnSuccess = true
                     )
                 }
@@ -10630,6 +10963,196 @@ class WaterPlantRepository private constructor(private val context: Context) {
         } catch (e: Exception) {
             Log.e("WaterPlantRepo", "Error generating CSV: ${e.message}", e)
             null
+        }
+    }
+
+    // =========================================================================
+    // HYBRID AI ENGINE: SETTINGS, LEARNING RULES, OFFLINE EVALUATION & 1-CLICK FIXES
+    // =========================================================================
+
+    fun updateAiSettings(transform: (AiSettings) -> AiSettings) {
+        val updated = transform(_aiSettings.value)
+        _aiSettings.value = updated
+        storage.saveAiSettings(updated)
+    }
+
+    fun updateGestureSettings(transform: (GestureShortcutSettings) -> GestureShortcutSettings) {
+        val updated = transform(_gestureSettings.value)
+        _gestureSettings.value = updated
+        storage.saveGestureSettings(updated)
+    }
+
+    fun addAiKeywordRule(keyword: String, targetCategory: String): Boolean {
+        val clean = keyword.trim()
+        val cat = targetCategory.trim().uppercase()
+        if (clean.isBlank() || cat !in setOf("CAPEX", "OPEX", "DAILY", "MONTHLY")) return false
+        updateAiSettings { cur ->
+            val filtered = cur.customKeywordRules.filterNot { it.keyword.equals(clean, ignoreCase = true) }
+            cur.copy(
+                customKeywordRules = filtered + AiKeywordRule(
+                    id = "kw_${System.currentTimeMillis()}_${clean.hashCode()}",
+                    keyword = clean,
+                    targetCategory = cat
+                )
+            )
+        }
+        return true
+    }
+
+    fun deleteAiKeywordRule(ruleId: String) {
+        updateAiSettings { cur ->
+            cur.copy(customKeywordRules = cur.customKeywordRules.filterNot { it.id == ruleId })
+        }
+    }
+
+    fun upsertAiCustomerCycleOverride(customerId: String, customerName: String, cycleDays: Int): Boolean {
+        if (customerId.isBlank() || cycleDays <= 0) return false
+        updateAiSettings { cur ->
+            val filtered = cur.customerCycleOverrides.filterNot { it.customerId == customerId }
+            cur.copy(
+                customerCycleOverrides = filtered + AiCustomerCycleOverride(
+                    id = "cyc_$customerId",
+                    customerId = customerId,
+                    customerName = customerName,
+                    cycleDays = cycleDays.coerceIn(1, 180)
+                )
+            )
+        }
+        return true
+    }
+
+    fun deleteAiCustomerCycleOverride(overrideId: String) {
+        updateAiSettings { cur ->
+            cur.copy(customerCycleOverrides = cur.customerCycleOverrides.filterNot { it.id == overrideId })
+        }
+    }
+
+    fun ignoreAiAlertException(alert: AiAlertItem) {
+        if (alert.id.isBlank()) return
+        updateAiSettings { cur ->
+            if (cur.ignoredExceptions.any { it.fingerprint == alert.id }) return@updateAiSettings cur
+            val entry = AiIgnoredException(
+                id = "ign_${System.currentTimeMillis()}_${alert.id.hashCode()}",
+                fingerprint = alert.id,
+                ruleKey = alert.ruleKey,
+                label = "${alert.role.labelEn}: ${alert.targetLabel.ifBlank { alert.titleEn }}",
+                createdAt = System.currentTimeMillis()
+            )
+            cur.copy(ignoredExceptions = listOf(entry) + cur.ignoredExceptions)
+        }
+    }
+
+    fun removeAiIgnoredException(exceptionId: String) {
+        updateAiSettings { cur ->
+            cur.copy(ignoredExceptions = cur.ignoredExceptions.filterNot { it.id == exceptionId })
+        }
+    }
+
+    fun evaluateOfflineAiAlerts(
+        todayDateStr: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
+        currentHourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+        currentMinuteOfHour: Int = Calendar.getInstance().get(Calendar.MINUTE)
+    ): List<AiAlertItem> {
+        val currentSettings = _aiSettings.value
+        if (!currentSettings.enabled) return emptyList()
+        val todayCash = getDailyCashSummary(todayDateStr)
+        return com.example.ai.OfflineAiRulesEngine.evaluateAll(
+            com.example.ai.OfflineAiRulesEngine.EvaluationInput(
+                settings = currentSettings,
+                customers = _customers.value,
+                deliveries = _deliveries.value,
+                invoices = _invoices.value,
+                payments = _payments.value,
+                expenses = _expenses.value,
+                cashClosings = _cashClosings.value,
+                todayCashSummary = todayCash,
+                bottleSizes = _bottleSizes.value,
+                inventory = _inventory.value,
+                bottlePurchases = _bottlePurchases.value,
+                bottleRefills = _bottleRefills.value,
+                bottleIssueSales = _bottleIssueSales.value,
+                factoryMaterials = _factoryMaterials.value,
+                materialTransactions = _materialTransactions.value,
+                customerRates = _customerRates.value,
+                monthlyRecurringExpenses = _monthlyRecurringExpenses.value,
+                todayDateStr = todayDateStr,
+                currentHourOfDay = currentHourOfDay,
+                currentMinuteOfHour = currentMinuteOfHour,
+                resolveCustomerRateForDate = { custId, sizeOrVariantId, date ->
+                    getCustomerRateForDate(custId, sizeOrVariantId, date)
+                }
+            )
+        )
+    }
+
+    fun applyAiAlertFix(alert: AiAlertItem): Pair<Boolean, String> {
+        val lang = _aiSettings.value.language
+        return when (alert.fixActionType) {
+            AiFixActionType.RECLASSIFY_EXPENSE_TO_CAPEX -> {
+                val exp = _expenses.value.firstOrNull { it.id == alert.targetId }
+                    ?: return false to "Expense not found."
+                val ok = updateExpense(exp.copy(expenseType = ExpenseType.CAPEX))
+                if (ok) true to (if (lang == AiLanguage.ROMAN_URDU) "Expense ko CAPEX mein tabdeel kar diya gaya." else "Expense moved to CAPEX.")
+                else false to "Permission required to edit expense."
+            }
+            AiFixActionType.RECLASSIFY_EXPENSE_TO_OPEX -> {
+                val exp = _expenses.value.firstOrNull { it.id == alert.targetId }
+                    ?: return false to "Expense not found."
+                val ok = updateExpense(exp.copy(expenseType = ExpenseType.OPEX))
+                if (ok) true to (if (lang == AiLanguage.ROMAN_URDU) "Expense ko OPEX mein tabdeel kar diya gaya." else "Expense moved to OPEX.")
+                else false to "Permission required to edit expense."
+            }
+            AiFixActionType.RECLASSIFY_EXPENSE_TO_MONTHLY -> {
+                val exp = _expenses.value.firstOrNull { it.id == alert.targetId }
+                    ?: return false to "Expense not found."
+                val ok = updateExpense(exp.copy(expensePeriod = "MONTHLY"))
+                if (ok) true to (if (lang == AiLanguage.ROMAN_URDU) "Expense ko Monthly mark kar diya gaya." else "Expense marked as Monthly.")
+                else false to "Permission required to edit expense."
+            }
+            AiFixActionType.RECLASSIFY_EXPENSE_TO_DAILY -> {
+                val exp = _expenses.value.firstOrNull { it.id == alert.targetId }
+                    ?: return false to "Expense not found."
+                val ok = updateExpense(exp.copy(expensePeriod = "DAILY"))
+                if (ok) true to (if (lang == AiLanguage.ROMAN_URDU) "Expense ko Daily mark kar diya gaya." else "Expense marked as Daily.")
+                else false to "Permission required to edit expense."
+            }
+            AiFixActionType.FIX_DELIVERY_RATE_AND_TOTAL -> {
+                val del = _deliveries.value.firstOrNull { it.id == alert.targetId }
+                    ?: return false to "Delivery not found."
+                val isClosedPaid = del.paymentCollected + 0.01 >= del.totalAmount && del.totalAmount > 0.0
+                if (isClosedPaid) {
+                    return false to (if (lang == AiLanguage.ROMAN_URDU) "Purani closed paid invoice auto-change nahi ki ja sakti." else "Closed paid invoices are protected from automatic rate changes.")
+                }
+                val fixedItems = del.items.map { item ->
+                    val lookupKey = item.variantId.ifBlank { item.bottleSizeId }
+                    val savedRate = getCustomerRateForDate(del.customerId, lookupKey, del.date)
+                    val finalRate = if (savedRate > 0.0) savedRate else item.unitPrice.coerceAtLeast(0.0)
+                    item.copy(unitPrice = finalRate, lineTotal = finalRate * item.quantity)
+                }
+                val newSubtotal = fixedItems.sumOf { it.lineTotal }
+                val newTotal = (newSubtotal + del.deliveryCharges - del.discount).coerceAtLeast(0.0)
+                val ok = updateDelivery(
+                    del.copy(items = fixedItems, subtotal = newSubtotal, totalAmount = newTotal)
+                )
+                if (ok) true to (if (lang == AiLanguage.ROMAN_URDU) "Delivery ${del.deliveryNumber} par sahi rate aur total (Rs. ${newTotal.toInt()}) update ho gaya." else "Updated ${del.deliveryNumber} with saved customer rate (Rs. ${newTotal.toInt()}).")
+                else false to "Permission required to edit delivery."
+            }
+            AiFixActionType.RECOMPUTE_DELIVERY_TOTAL -> {
+                val del = _deliveries.value.firstOrNull { it.id == alert.targetId }
+                    ?: return false to "Delivery not found."
+                val fixedItems = del.items.map { item ->
+                    val safeRate = if (item.unitPrice.isNaN() || item.unitPrice < 0.0) 0.0 else item.unitPrice
+                    item.copy(unitPrice = safeRate, lineTotal = safeRate * item.quantity)
+                }
+                val newSubtotal = fixedItems.sumOf { it.lineTotal }
+                val newTotal = (newSubtotal + del.deliveryCharges - del.discount).coerceAtLeast(0.0)
+                val ok = updateDelivery(
+                    del.copy(items = fixedItems, subtotal = newSubtotal, totalAmount = newTotal)
+                )
+                if (ok) true to (if (lang == AiLanguage.ROMAN_URDU) "Delivery ${del.deliveryNumber} ka total (Rs. ${newTotal.toInt()}) durust kar diya gaya." else "Recalculated ${del.deliveryNumber} total to Rs. ${newTotal.toInt()}.")
+                else false to "Permission required to edit delivery."
+            }
+            else -> false to ""
         }
     }
 

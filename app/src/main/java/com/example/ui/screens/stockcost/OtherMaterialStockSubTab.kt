@@ -30,8 +30,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.*
+import com.example.ui.components.AiAlertDetailDialog
 import com.example.ui.components.CompactDropdownField
+import com.example.ui.components.InlineAiRowIndicators
 import com.example.ui.components.MobileFormDialog
+import com.example.ui.components.aiAuditCardBorder
+import com.example.ui.components.aiAuditCardContainerColor
 import com.example.ui.theme.*
 import com.example.viewmodel.WaterPlantViewModel
 import java.text.SimpleDateFormat
@@ -53,6 +57,8 @@ fun OtherMaterialStockSubTab(
     val materials by viewModel.factoryMaterials.collectAsState()
     val transactions by viewModel.materialTransactions.collectAsState()
     val allInventoryCategories by viewModel.allInventoryCategories.collectAsState()
+    val aiSettings by viewModel.aiSettings.collectAsState()
+    val allAiAlerts by viewModel.allAiAlerts.collectAsState()
 
     var showAddItemsDialog by remember { mutableStateOf(false) }
     var showIssueMaterialDialog by remember { mutableStateOf(false) }
@@ -63,6 +69,7 @@ fun OtherMaterialStockSubTab(
     var preselectedMaterialForEdit by remember { mutableStateOf<FactoryMaterial?>(null) }
     var materialForHistory by remember { mutableStateOf<FactoryMaterial?>(null) }
     var materialToDelete by remember { mutableStateOf<FactoryMaterial?>(null) }
+    var activeAiAlert by remember { mutableStateOf<AiAlertItem?>(null) }
 
     var selectedCategoryFilter by remember { mutableStateOf<String?>(null) }
 
@@ -202,9 +209,15 @@ fun OtherMaterialStockSubTab(
             }
         } else {
             items(displayedMaterials, key = { it.id }) { material ->
+                val matAiAlerts = remember(allAiAlerts, material.id) {
+                    allAiAlerts.filter { it.targetType == AiTargetType.INVENTORY_MATERIAL && it.targetId == material.id }
+                }
                 CompactMaterialCard(
                     material = material,
                     canEditOrDelete = isAdmin,
+                    aiAlerts = matAiAlerts,
+                    aiSettings = aiSettings,
+                    onOpenAiAlert = { activeAiAlert = it },
                     onEditClick = { preselectedMaterialForEdit = material },
                     onHistoryClick = { materialForHistory = material },
                     onDeleteClick = { materialToDelete = material }
@@ -260,6 +273,17 @@ fun OtherMaterialStockSubTab(
     }
 
     // --- DIALOGS ---
+
+    if (activeAiAlert != null) {
+        AiAlertDetailDialog(
+            alert = activeAiAlert!!,
+            settings = aiSettings,
+            onToggleLanguage = { viewModel.toggleAiLanguage() },
+            onApplyFix = { alert -> viewModel.applyAiAlertFix(alert) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onDismiss = { activeAiAlert = null }
+        )
+    }
 
     // A. Add Items Form
     if (showAddItemsDialog) {
@@ -493,6 +517,9 @@ private fun MaterialActionTile(
 fun CompactMaterialCard(
     material: FactoryMaterial,
     canEditOrDelete: Boolean,
+    aiAlerts: List<AiAlertItem> = emptyList(),
+    aiSettings: AiSettings = AiSettings(),
+    onOpenAiAlert: (AiAlertItem) -> Unit = {},
     onEditClick: () -> Unit,
     onHistoryClick: () -> Unit,
     onDeleteClick: () -> Unit
@@ -526,8 +553,8 @@ fun CompactMaterialCard(
 
     Card(
         shape = RoundedCornerShape(13.dp),
-        colors = CardDefaults.cardColors(containerColor = cardContainerColor),
-        border = cardBorder,
+        colors = CardDefaults.cardColors(containerColor = aiAuditCardContainerColor(aiAlerts, aiSettings, cardContainerColor)),
+        border = aiAuditCardBorder(aiAlerts, aiSettings, cardBorder),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -535,6 +562,19 @@ fun CompactMaterialCard(
             .testTag("material_card_${material.id}")
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
+            if (aiSettings.enabled && aiAlerts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    InlineAiRowIndicators(
+                        alerts = aiAlerts,
+                        settings = aiSettings,
+                        onOpenAlert = onOpenAiAlert
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

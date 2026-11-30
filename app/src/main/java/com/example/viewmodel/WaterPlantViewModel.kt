@@ -86,9 +86,79 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
     val isCheckingAppUpdate = repository.isCheckingAppUpdate
     val appUpdateStatusMessage = repository.appUpdateStatusMessage
     val seenRecordKeys = repository.seenRecordKeys
+    val aiSettings = repository.aiSettings
+    val gestureSettings = repository.gestureSettings
+    val transactionViews = repository.transactionViews
 
-    fun markRecordSeen(type: String, recordId: String) {
-        repository.markRecordSeen(type, recordId)
+    private val onlineAiAdvisor by lazy { com.example.ai.OnlineAiAdvisorService() }
+    private val _onlineAiState = MutableStateFlow<OnlineAiState>(OnlineAiState.Idle)
+    val onlineAiState: StateFlow<OnlineAiState> = _onlineAiState.asStateFlow()
+
+    val offlineAiAlerts: StateFlow<List<AiAlertItem>> = merge(
+        repository.deliveries.map { Unit },
+        repository.expenses.map { Unit },
+        repository.payments.map { Unit },
+        repository.customers.map { Unit },
+        repository.inventory.map { Unit },
+        repository.factoryMaterials.map { Unit },
+        repository.materialTransactions.map { Unit },
+        repository.bottlePurchases.map { Unit },
+        repository.bottleRefills.map { Unit },
+        repository.cashClosings.map { Unit },
+        repository.customerRates.map { Unit },
+        repository.monthlyRecurringExpenses.map { Unit },
+        repository.aiSettings.map { Unit }
+    ).map {
+        repository.evaluateOfflineAiAlerts()
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        repository.evaluateOfflineAiAlerts()
+    )
+
+    val allAiAlerts: StateFlow<List<AiAlertItem>> = combine(
+        offlineAiAlerts,
+        onlineAiState,
+        aiSettings
+    ) { offline, online, settings ->
+        if (!settings.enabled) {
+            emptyList()
+        } else {
+            val onlineItems = if (settings.mode == AiMode.HYBRID_ONLINE && online is OnlineAiState.Success) {
+                online.roleInsights.filter { settings.isRoleEnabled(it.role) }
+            } else {
+                emptyList()
+            }
+            offline + onlineItems
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, offlineAiAlerts.value)
+
+    fun markRecordSeen(type: String, recordId: String, lastEditedAt: Long = 0L) {
+        repository.markRecordSeen(type, recordId, lastEditedAt)
+    }
+
+    fun markRecordEditSeen(type: String, recordId: String, lastEditedAt: Long) {
+        repository.markRecordEditSeen(type, recordId, lastEditedAt)
+    }
+
+    fun isRecordEditedUnseenForCurrentUser(
+        type: String,
+        recordId: String,
+        lastEditedAt: Long,
+        lastEditedByUid: String,
+        lastEditedByName: String,
+        seenKeys: Set<String> = seenRecordKeys.value,
+        user: UserProfile = currentUser.value
+    ): Boolean {
+        return repository.isRecordEditedUnseenForCurrentUser(
+            type = type,
+            recordId = recordId,
+            lastEditedAt = lastEditedAt,
+            lastEditedByUid = lastEditedByUid,
+            lastEditedByName = lastEditedByName,
+            seenKeys = seenKeys,
+            user = user
+        )
     }
 
     fun isRecordNewForCurrentUser(
@@ -496,6 +566,19 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         repository.recordTransactionViewed(type, recordId)
     }
 
+    fun getMergedViewersForTransaction(
+        type: String,
+        recordId: String,
+        legacyViewedBy: List<RecordViewEntry>,
+        receipts: List<TransactionViewReceipt> = transactionViews.value
+    ): List<RecordViewEntry> {
+        return repository.getMergedViewersForTransaction(type, recordId, legacyViewedBy, receipts)
+    }
+
+    fun updateGestureSettings(transform: (GestureShortcutSettings) -> GestureShortcutSettings) {
+        repository.updateGestureSettings(transform)
+    }
+
     // Customer Operations
     fun addCustomer(customer: Customer): String {
         val newId = repository.addCustomer(customer)
@@ -597,7 +680,8 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         method: PaymentMethod,
         allocations: Map<String, Double>?,
         notes: String,
-        paymentDate: String? = null
+        paymentDate: String? = null,
+        discount: Double = 0.0
     ): Payment {
         val payment = repository.recordPayment(
             customerId = customerId,
@@ -605,9 +689,14 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             method = method,
             manualAllocations = allocations,
             notes = notes,
-            paymentDate = paymentDate
+            paymentDate = paymentDate,
+            discount = discount
         )
-        _userFeedbackMessage.value = "Receipt ${payment.receiptNumber} generated! Allocated across invoices."
+        _userFeedbackMessage.value = if (discount > 0.0) {
+            "Receipt ${payment.receiptNumber} generated! (Discount Rs. ${discount.toInt()} applied)"
+        } else {
+            "Receipt ${payment.receiptNumber} generated! Allocated across invoices."
+        }
         return payment
     }
 
@@ -822,6 +911,94 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         } else {
             _userFeedbackMessage.value = "Failed to delete expense (Admin permission required)"
         }
+    }
+
+    fun approveDeliveriesBulk(deliveryIds: Set<String>) {
+        if (deliveryIds.isEmpty()) return
+        if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.APPROVE)) {
+            _userFeedbackMessage.value = "Approval permission required."
+            return
+        }
+        val selectedDels = repository.filterVisibleDeliveries(
+            repository.deliveries.value,
+            repository.currentUser.value
+        ).filter { it.id in deliveryIds }
+        val allPays = repository.payments.value
+        val unsettledPaymentIds = linkedSetOf<String>()
+        selectedDels.forEach { del ->
+            com.example.util.PdfGenerator.findRelatedPaymentsForDelivery(del, allPays)
+                .filter { !it.isAcknowledged }
+                .forEach { unsettledPaymentIds.add(it.id) }
+            repository.markRecordSeen("delivery", del.id, del.lastEditedAt)
+        }
+        if (unsettledPaymentIds.isNotEmpty()) {
+            repository.acknowledgePayments(unsettledPaymentIds.toList())
+            _userFeedbackMessage.value = "Cleared ${unsettledPaymentIds.size} payment(s) across ${selectedDels.size} delivery record(s)."
+        } else {
+            _userFeedbackMessage.value = "Selected deliveries have no pending payments to clear."
+        }
+    }
+
+    fun deleteDeliveriesBulk(deliveryIds: Set<String>): Int {
+        if (deliveryIds.isEmpty()) return 0
+        if (!hasPermission(AppModule.DELIVERIES, PermissionAction.DELETE)) {
+            _userFeedbackMessage.value = "Delete permission required."
+            return 0
+        }
+        var deletedCount = 0
+        deliveryIds.forEach { id ->
+            if (repository.deleteDelivery(id)) deletedCount++
+        }
+        _userFeedbackMessage.value = if (deletedCount > 0) {
+            "Deleted $deletedCount delivery record(s)."
+        } else {
+            "No deliveries could be deleted."
+        }
+        return deletedCount
+    }
+
+    fun approveExpensesBulk(expenseIds: Set<String>): Int {
+        if (expenseIds.isEmpty()) return 0
+        if (!hasPermission(AppModule.EXPENSES, PermissionAction.APPROVE)) {
+            _userFeedbackMessage.value = "Approval permission required."
+            return 0
+        }
+        var approvedCount = 0
+        val targets = repository.filterVisibleExpenses(
+            repository.expenses.value,
+            repository.currentUser.value
+        ).filter { it.id in expenseIds }
+        targets.forEach { exp ->
+            repository.markRecordSeen("expense", exp.id, exp.lastEditedAt)
+            if (!exp.isAcknowledged) {
+                repository.acknowledgeExpense(exp.id)
+                approvedCount++
+            }
+        }
+        _userFeedbackMessage.value = if (approvedCount > 0) {
+            "Verified $approvedCount expense voucher(s)."
+        } else {
+            "Selected expenses are already verified."
+        }
+        return approvedCount
+    }
+
+    fun deleteExpensesBulk(expenseIds: Set<String>): Int {
+        if (expenseIds.isEmpty()) return 0
+        if (!hasPermission(AppModule.EXPENSES, PermissionAction.DELETE)) {
+            _userFeedbackMessage.value = "Delete permission required."
+            return 0
+        }
+        var deletedCount = 0
+        expenseIds.forEach { id ->
+            if (repository.deleteExpense(id)) deletedCount++
+        }
+        _userFeedbackMessage.value = if (deletedCount > 0) {
+            "Deleted $deletedCount expense voucher(s)."
+        } else {
+            "No expenses could be deleted."
+        }
+        return deletedCount
     }
 
     fun updateExpense(expense: Expense): Boolean {
@@ -1161,7 +1338,9 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         dateLabel: String,
         periodDeliveries: List<Delivery>,
         periodPayments: List<Payment>,
-        periodExpenses: List<Expense>
+        periodExpenses: List<Expense>,
+        cashClosingSummary: CashClosingSummary? = null,
+        submittedCashClosing: CashClosing? = null
     ): String {
         val allDeliveries = deliveries.value
         val periodDeliveryKeys = buildSet {
@@ -1299,23 +1478,58 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         sb.appendLine("Total Expenses: Rs. ${totalExpenseAmount.toInt()}")
+
+        // 4. Daily Cash Closing Summary (when included for Daily Report)
+        if (cashClosingSummary != null) {
+            fun fmtRs(value: Double): String {
+                val rounded = kotlin.math.round(kotlin.math.abs(value)).toLong()
+                return if (value < -0.01) "-Rs. $rounded" else "Rs. $rounded"
+            }
+            val cashInTotal = cashClosingSummary.customerCashCollected + cashClosingSummary.otherCashIncome
+            val cashExpTotal = cashClosingSummary.liveAllCashExpenses + cashClosingSummary.cashRefunds
+            val expBreakdown = if (cashClosingSummary.liveCapexCashExpenses > 0.0) {
+                " (OPEX: Rs. ${kotlin.math.round(cashClosingSummary.liveOpexCashExpenses).toLong()}, CAPEX: Rs. ${kotlin.math.round(cashClosingSummary.liveCapexCashExpenses).toLong()})"
+            } else ""
+
+            sb.appendLine("--------------------------------")
+            sb.appendLine("CASH CLOSING:")
+            sb.appendLine("Last Day Cash in Hand: ${fmtRs(cashClosingSummary.openingCash)}")
+            sb.appendLine("Today Cash Collected: +Rs. ${kotlin.math.round(cashInTotal).toLong()}")
+            sb.appendLine("Today Expenses Minus: -Rs. ${kotlin.math.round(cashExpTotal).toLong()}$expBreakdown")
+            sb.appendLine("Cash in Hand: ${fmtRs(cashClosingSummary.liveCashInHand)}")
+            if (submittedCashClosing != null) {
+                val diffLabel = when {
+                    submittedCashClosing.isBalanced -> "Balanced"
+                    submittedCashClosing.isShortage -> "Short Rs. ${kotlin.math.round(kotlin.math.abs(submittedCashClosing.difference)).toLong()}"
+                    else -> "Extra Rs. ${kotlin.math.round(submittedCashClosing.difference).toLong()}"
+                }
+                sb.appendLine("Actual Counted Cash: ${fmtRs(submittedCashClosing.actualClosingCash)} ($diffLabel)")
+            }
+        }
+
         sb.appendLine("================================")
         return sb.toString()
     }
 
-    // 1. Daily Text Report (Customer-wise Deliveries, Customer-wise Payments, Expenses)
+    // 1. Daily Text Report (Customer-wise Deliveries, Customer-wise Payments, Expenses, Cash Closing)
     fun generateDailyReportSummary(): String {
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val dateDisplay = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date())
         val todayDeliveries = deliveries.value.filter { it.date == today }
         val todayPayments = payments.value.filter { it.date == today }
         val todayExpenses = expenses.value.filter { it.date == today }
+        val todayCashSummary = repository.getDailyCashSummary(today)
+        val todaySubmittedClosing = cashClosings.value
+            .filter { it.date == today }
+            .maxByOrNull { it.closedAt }
         return generatePeriodTextReport(
             periodLabel = "Daily Report",
             dateLabel = dateDisplay,
             periodDeliveries = todayDeliveries,
             periodPayments = todayPayments,
-            periodExpenses = todayExpenses
+            periodExpenses = todayExpenses,
+            cashClosingSummary = todayCashSummary,
+            submittedCashClosing = todaySubmittedClosing
         )
     }
 
@@ -1412,11 +1626,16 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         deliveryId: String,
         amountPaid: Double? = null,
         method: PaymentMethod = PaymentMethod.CASH,
-        paymentDate: String? = null
+        paymentDate: String? = null,
+        discount: Double = 0.0
     ): Boolean {
-        val success = repository.markDeliveryAsPaid(deliveryId, amountPaid, method, paymentDate)
+        val success = repository.markDeliveryAsPaid(deliveryId, amountPaid, method, paymentDate, discount)
         if (success) {
-            _userFeedbackMessage.value = "Payment marked as paid for delivery."
+            _userFeedbackMessage.value = if (discount > 0.0) {
+                "Payment marked as paid (Discount Rs. ${discount.toInt()})."
+            } else {
+                "Payment marked as paid for delivery."
+            }
         }
         return success
     }
@@ -1890,6 +2109,94 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     fun syncNotificationUserContext() {
         repository.syncNotificationUserContext()
+    }
+
+    // =========================================================================
+    // HYBRID AI ENGINE CONTROLS & ONLINE ANALYSIS
+    // =========================================================================
+
+    fun updateAiSettings(transform: (AiSettings) -> AiSettings) {
+        repository.updateAiSettings(transform)
+    }
+
+    fun toggleAiLanguage() {
+        repository.updateAiSettings { cur ->
+            cur.copy(language = if (cur.language == AiLanguage.ROMAN_URDU) AiLanguage.ENGLISH else AiLanguage.ROMAN_URDU)
+        }
+    }
+
+    fun addAiKeywordRule(keyword: String, targetCategory: String) {
+        if (repository.addAiKeywordRule(keyword, targetCategory)) {
+            _userFeedbackMessage.value = "AI rule saved: \"$keyword\" → $targetCategory"
+        }
+    }
+
+    fun deleteAiKeywordRule(ruleId: String) {
+        repository.deleteAiKeywordRule(ruleId)
+        _userFeedbackMessage.value = "AI rule removed"
+    }
+
+    fun upsertAiCustomerCycleOverride(customerId: String, customerName: String, cycleDays: Int) {
+        if (repository.upsertAiCustomerCycleOverride(customerId, customerName, cycleDays)) {
+            _userFeedbackMessage.value = "Saved ${cycleDays}-day payment cycle for $customerName"
+        }
+    }
+
+    fun deleteAiCustomerCycleOverride(overrideId: String) {
+        repository.deleteAiCustomerCycleOverride(overrideId)
+        _userFeedbackMessage.value = "Customer cycle override removed"
+    }
+
+    fun ignoreAiAlertException(alert: AiAlertItem) {
+        repository.ignoreAiAlertException(alert)
+        val lang = aiSettings.value.language
+        _userFeedbackMessage.value = if (lang == AiLanguage.ROMAN_URDU) {
+            "AI ne seekh liya: ye alert ab dobara show nahi hoga."
+        } else {
+            "Marked as learned: this exception will be ignored."
+        }
+    }
+
+    fun removeAiIgnoredException(exceptionId: String) {
+        repository.removeAiIgnoredException(exceptionId)
+        _userFeedbackMessage.value = "Exception restored to AI monitoring"
+    }
+
+    fun applyAiAlertFix(alert: AiAlertItem): Boolean {
+        val (ok, msg) = repository.applyAiAlertFix(alert)
+        if (msg.isNotBlank()) _userFeedbackMessage.value = msg
+        return ok
+    }
+
+    fun runOnlineAiAnalysis() {
+        val settings = aiSettings.value
+        if (!settings.enabled || settings.mode != AiMode.HYBRID_ONLINE) {
+            _onlineAiState.value = OnlineAiState.Error(
+                if (settings.language == AiLanguage.ROMAN_URDU) {
+                    "Hybrid Online AI band hai. Settings > AI mein ja kar Hybrid Mode chalu karein."
+                } else {
+                    "Hybrid Online AI is turned off. Enable Hybrid Mode in Settings > AI."
+                }
+            )
+            return
+        }
+        viewModelScope.launch {
+            _onlineAiState.value = OnlineAiState.Loading
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val snapshot = com.example.ai.OnlineAiAdvisorService.buildCompactSnapshot(
+                todayDateStr = today,
+                customers = repository.customers.value,
+                deliveries = repository.deliveries.value,
+                payments = repository.payments.value,
+                expenses = repository.expenses.value,
+                todayCashSummary = repository.getDailyCashSummary(today),
+                inventory = repository.inventory.value,
+                factoryMaterials = repository.factoryMaterials.value,
+                offlineAlerts = offlineAiAlerts.value,
+                customRulesCount = settings.customKeywordRules.size + settings.customerCycleOverrides.size + settings.ignoredExceptions.size
+            )
+            _onlineAiState.value = onlineAiAdvisor.runDeepAnalysis(settings, snapshot)
+        }
     }
 }
 

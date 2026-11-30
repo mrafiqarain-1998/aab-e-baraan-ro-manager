@@ -43,7 +43,8 @@ enum class StockCostSubTab(
 @Composable
 fun InventoryScreen(
     viewModel: WaterPlantViewModel,
-    onManageSizesClick: () -> Unit
+    onManageSizesClick: () -> Unit,
+    tabReselectCounter: Int = 0
 ) {
     val context = LocalContext.current
     val currentUser by viewModel.currentUser.collectAsState()
@@ -282,6 +283,7 @@ fun InventoryScreen(
                 .fillMaxWidth()
                 .background(Color(0xFFF8FAFC))
         ) {
+            key(tabReselectCounter) {
             when (activeTab) {
                 StockCostSubTab.BOTTLE_STOCK -> {
                     BottleStockSubTab(
@@ -311,6 +313,7 @@ fun InventoryScreen(
                             viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)
                     )
                 }
+            }
             }
         }
     }

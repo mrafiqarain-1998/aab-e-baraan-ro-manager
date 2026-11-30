@@ -4173,5 +4173,366 @@ class WaterPlantBusinessLogicTest {
         val defaultCust = Customer(name = "Default Dist")
         assertEquals(0.0, defaultCust.distanceKm, 0.0001)
     }
+
+    @Test
+    fun testUdharPaymentWithDiscountSettlementAndReversal() {
+        repository.switchUserRole(UserRole.ADMIN)
+        val testDate = "2026-11-28"
+        val custId = repository.addCustomer(
+            Customer(
+                name = "Discount Udhar Customer",
+                phone = "03001119988",
+                area = "G-11",
+                currentBalance = 0.0
+            )
+        )
+
+        val delNum = repository.recordDelivery(
+            customerId = custId,
+            items = listOf(
+                DeliveryItem(
+                    bottleSizeId = "size_19l",
+                    bottleName = "19 Litre",
+                    quantity = 10,
+                    emptyCollected = 10,
+                    unitPrice = 100.0,
+                    lineTotal = 1000.0
+                )
+            ),
+            assignedStaffName = "Tariq",
+            notes = "Credit order for discount test",
+            deliveryCharges = 0.0,
+            immediatePaymentAmount = 0.0,
+            paymentMethod = PaymentMethod.CASH,
+            deliveryDate = testDate
+        )
+        val del = repository.deliveries.value.first { it.deliveryNumber == delNum }
+        val inv = repository.invoices.value.first { it.id == del.invoiceId }
+        assertEquals(1000.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+
+        val summaryBefore = repository.getDailyCashSummary(testDate)
+
+        // Receive Rs. 900 cash + Rs. 100 discount = Rs. 1000 total settled
+        val payment = repository.recordPayment(
+            customerId = custId,
+            amount = 900.0,
+            method = PaymentMethod.CASH,
+            manualAllocations = mapOf(inv.id to 1000.0),
+            notes = "Settled with Rs. 100 discount",
+            paymentDate = testDate,
+            discount = 100.0
+        )
+
+        assertEquals(900.0, payment.amount, 0.01)
+        assertEquals(100.0, payment.discount, 0.01)
+        assertEquals(1000.0, payment.totalSettled, 0.01)
+
+        // Customer balance & invoice & delivery must be completely cleared (Rs. 0 due)
+        assertEquals(0.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+        val updatedInv = repository.invoices.value.first { it.id == inv.id }
+        assertEquals(0.0, updatedInv.balanceDue, 0.01)
+        assertEquals(InvoiceStatus.PAID, updatedInv.status)
+        val updatedDel = repository.deliveries.value.first { it.id == del.id }
+        assertEquals(1000.0, updatedDel.paymentCollected, 0.01)
+
+        // Cash drawer must only count actual Rs. 900 cash received (not the Rs. 100 discount)
+        val summaryAfter = repository.getDailyCashSummary(testDate)
+        assertEquals(summaryBefore.customerCashCollected + 900.0, summaryAfter.customerCashCollected, 0.01)
+
+        // Deleting the payment must reverse the full Rs. 1000 (amount + discount)
+        assertTrue(repository.deletePayment(payment.id))
+        assertEquals(1000.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+        val revertedInv = repository.invoices.value.first { it.id == inv.id }
+        assertEquals(1000.0, revertedInv.balanceDue, 0.01)
+    }
+
+    @Test
+    fun testPayNowDeliveryWithDiscountSettlement() {
+        repository.switchUserRole(UserRole.ADMIN)
+        val testDate = "2026-11-28"
+        val custId = repository.addCustomer(
+            Customer(
+                name = "PayNow Discount Customer",
+                phone = "03002223344",
+                area = "F-10",
+                currentBalance = 0.0
+            )
+        )
+
+        val delNum = repository.recordDelivery(
+            customerId = custId,
+            items = listOf(
+                DeliveryItem(
+                    bottleSizeId = "size_19l",
+                    bottleName = "19 Litre",
+                    quantity = 5,
+                    emptyCollected = 5,
+                    unitPrice = 200.0,
+                    lineTotal = 1000.0
+                )
+            ),
+            assignedStaffName = "Bilal",
+            notes = "Pay Now test",
+            deliveryCharges = 0.0,
+            immediatePaymentAmount = 0.0,
+            paymentMethod = PaymentMethod.CASH,
+            deliveryDate = testDate
+        )
+        val del = repository.deliveries.value.first { it.deliveryNumber == delNum }
+        assertEquals(1000.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+
+        // Pay Now with Rs. 850 cash + Rs. 150 discount
+        val ok = repository.markDeliveryAsPaid(
+            deliveryId = del.id,
+            amountPaid = 850.0,
+            method = PaymentMethod.CASH,
+            paymentDate = testDate,
+            discount = 150.0
+        )
+        assertTrue(ok)
+
+        val updatedDel = repository.deliveries.value.first { it.id == del.id }
+        assertEquals(1000.0, updatedDel.paymentCollected, 0.01)
+        assertEquals(0.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+
+        val relatedPay = repository.payments.value.first { it.customerId == custId }
+        assertEquals(850.0, relatedPay.amount, 0.01)
+        assertEquals(150.0, relatedPay.discount, 0.01)
+        assertEquals(1000.0, relatedPay.totalSettled, 0.01)
+    }
+
+    @Test
+    fun testEditedBadgeLifecycleAcrossUsersAndSubsequentEdits() {
+        repository.switchUserRole(UserRole.ADMIN)
+        assertTrue(repository.changeUserPassword("user_admin_01", "AdminBadge@99"))
+        val adminAcc = repository.userAccounts.value.first { it.id == "user_admin_01" }
+        repository.createUserAccount(
+            UserAccount(
+                id = "staff_edit_badge_1",
+                username = "staff_edit_viewer",
+                password = "passEdit123",
+                name = "Staff Edit Viewer",
+                phone = "0300-4445566",
+                role = UserRole.INCHARGE,
+                active = true
+            )
+        )
+
+        val custId = repository.addCustomer(
+            Customer(
+                name = "Edited Tag Customer",
+                phone = "03005551122",
+                area = "I-8"
+            )
+        )
+        val original = repository.getCustomerById(custId)!!
+
+        // Admin edits customer
+        repository.updateCustomer(original.copy(area = "I-9", distanceKm = 4.5))
+        val edited1 = repository.getCustomerById(custId)!!
+        assertTrue(edited1.lastEditedAt > 0L)
+
+        // Editor (Admin) does NOT see EDITED badge on their own edit
+        assertFalse(
+            repository.isRecordEditedUnseenForCurrentUser(
+                type = "customer",
+                recordId = edited1.id,
+                lastEditedAt = edited1.lastEditedAt,
+                lastEditedByUid = edited1.lastEditedByUid,
+                lastEditedByName = edited1.lastEditedBy
+            )
+        )
+
+        // Switch to another user (staff_edit_viewer) -> MUST see EDITED badge
+        assertTrue(repository.switchUserByCredentials("staff_edit_viewer", "passEdit123").first)
+        assertTrue(
+            repository.isRecordEditedUnseenForCurrentUser(
+                type = "customer",
+                recordId = edited1.id,
+                lastEditedAt = edited1.lastEditedAt,
+                lastEditedByUid = edited1.lastEditedByUid,
+                lastEditedByName = edited1.lastEditedBy
+            )
+        )
+
+        // Once staff views the customer, EDITED badge clears
+        repository.markRecordSeen("customer", edited1.id, edited1.lastEditedAt)
+        assertFalse(
+            repository.isRecordEditedUnseenForCurrentUser(
+                type = "customer",
+                recordId = edited1.id,
+                lastEditedAt = edited1.lastEditedAt,
+                lastEditedByUid = edited1.lastEditedByUid,
+                lastEditedByName = edited1.lastEditedBy
+            )
+        )
+
+        // Admin edits again with a newer timestamp -> EDITED badge reappears for staff
+        assertTrue(repository.switchUserByCredentials(adminAcc.username, "AdminBadge@99").first)
+        Thread.sleep(5)
+        repository.updateCustomer(edited1.copy(area = "I-10"))
+        val edited2 = repository.getCustomerById(custId)!!
+        assertTrue(edited2.lastEditedAt > edited1.lastEditedAt)
+
+        assertTrue(repository.switchUserByCredentials("staff_edit_viewer", "passEdit123").first)
+        assertTrue(
+            repository.isRecordEditedUnseenForCurrentUser(
+                type = "customer",
+                recordId = edited2.id,
+                lastEditedAt = edited2.lastEditedAt,
+                lastEditedByUid = edited2.lastEditedByUid,
+                lastEditedByName = edited2.lastEditedBy
+            )
+        )
+    }
+
+    @Test
+    fun testEditHistoryAuditRecordedAcrossAllFourEntities() {
+        repository.switchUserRole(UserRole.ADMIN)
+        val testDate = "2026-11-28"
+
+        // 1. Customer edit history
+        val custId = repository.addCustomer(
+            Customer(name = "Audit History Client", phone = "03007778899", area = "E-11", distanceKm = 2.0)
+        )
+        val c0 = repository.getCustomerById(custId)!!
+        repository.updateCustomer(c0.copy(area = "F-11", distanceKm = 6.5))
+        val c1 = repository.getCustomerById(custId)!!
+        assertEquals(1, c1.editHistory.size)
+        assertTrue(c1.editHistory.first().changes.any { it.contains("Area") && it.contains("F-11") })
+        assertTrue(c1.editHistory.first().changes.any { it.contains("Distance") && it.contains("6.5") })
+
+        // 2. Delivery edit history
+        val delNum = repository.recordDelivery(
+            customerId = custId,
+            items = listOf(
+                DeliveryItem(
+                    bottleSizeId = "size_19l",
+                    bottleName = "19 Litre",
+                    quantity = 2,
+                    emptyCollected = 2,
+                    unitPrice = 150.0,
+                    lineTotal = 300.0
+                )
+            ),
+            assignedStaffName = "Usman",
+            notes = "Initial note",
+            deliveryCharges = 50.0,
+            immediatePaymentAmount = 0.0,
+            paymentMethod = PaymentMethod.CASH,
+            deliveryDate = testDate
+        )
+        val d0 = repository.deliveries.value.first { it.deliveryNumber == delNum }
+        assertTrue(
+            repository.updateDelivery(
+                d0.copy(
+                    deliveryCharges = 100.0,
+                    totalAmount = 400.0,
+                    notes = "Updated note"
+                )
+            )
+        )
+        val d1 = repository.deliveries.value.first { it.id == d0.id }
+        assertEquals(1, d1.editHistory.size)
+        assertTrue(d1.editHistory.first().editedBy.isNotBlank())
+        assertTrue(d1.editHistory.first().changes.any { it.contains("Charges") || it.contains("Total") })
+
+        // 3. Expense edit history
+        val expVoucher = repository.addExpense(
+            categoryId = "cat_fuel",
+            categoryName = "Fuel / Rent",
+            description = "Generator Fuel",
+            amount = 2000.0,
+            method = PaymentMethod.CASH,
+            payee = "PSO",
+            notes = "",
+            type = ExpenseType.OPEX,
+            expenseDate = testDate,
+            paymentSource = PaymentSource.PAY_FROM_SALE
+        )
+        val e0 = repository.expenses.value.first { it.voucherNumber == expVoucher }
+        assertTrue(repository.updateExpense(e0.copy(amount = 2500.0, payee = "Total Parco")))
+        val e1 = repository.expenses.value.first { it.id == e0.id }
+        assertEquals(1, e1.editHistory.size)
+        assertTrue(e1.editHistory.first().changes.any { (it.contains("Amt") || it.contains("Amount")) && it.contains("2500") })
+        assertTrue(e1.editHistory.first().changes.any { it.contains("Vendor") && it.contains("Total Parco") })
+
+        // 4. Payment edit history
+        val p0 = repository.recordPayment(
+            customerId = custId,
+            amount = 200.0,
+            method = PaymentMethod.CASH,
+            manualAllocations = null,
+            notes = "Part 1",
+            paymentDate = testDate,
+            discount = 0.0
+        )
+        assertTrue(repository.updatePayment(p0.copy(amount = 250.0, discount = 50.0, notes = "Revised part 1")))
+        val p1 = repository.payments.value.first { it.id == p0.id }
+        assertEquals(1, p1.editHistory.size)
+        assertTrue(p1.editHistory.first().changes.any { it.contains("Amount") && it.contains("250") })
+        assertTrue(p1.editHistory.first().changes.any { it.contains("Discount") && it.contains("50") })
+    }
+
+    @Test
+    fun testDailyCashClosingLiveCashInHandDeductsBothOpexAndCapex() {
+        repository.switchUserRole(UserRole.ADMIN)
+        val testDate = "2026-11-29"
+        val baseline = repository.getDailyCashSummary(testDate)
+
+        // 1. Add customer and record live Cash payment of Rs. 5000 -> liveCashInHand increases by Rs. 5000
+        val custId = repository.addCustomer(
+            Customer(name = "Live Meter Client", phone = "03003334455", area = "DHA", currentBalance = 5000.0)
+        )
+        repository.recordPayment(
+            customerId = custId,
+            amount = 5000.0,
+            method = PaymentMethod.CASH,
+            manualAllocations = null,
+            notes = "Live cash in",
+            paymentDate = testDate
+        )
+        val afterPay = repository.getDailyCashSummary(testDate)
+        assertEquals(baseline.liveCashInHand + 5000.0, afterPay.liveCashInHand, 0.01)
+
+        // 2. Add OPEX Cash expense of Rs. 1200 -> liveCashInHand drops by Rs. 1200
+        repository.addExpense(
+            categoryId = "cat_fuel",
+            categoryName = "Fuel / Rent",
+            description = "Delivery Van Petrol",
+            amount = 1200.0,
+            method = PaymentMethod.CASH,
+            payee = "Shell",
+            notes = "",
+            type = ExpenseType.OPEX,
+            expenseDate = testDate,
+            paymentSource = PaymentSource.PAY_FROM_SALE
+        )
+        val afterOpex = repository.getDailyCashSummary(testDate)
+        assertEquals(baseline.liveOpexCashExpenses + 1200.0, afterOpex.liveOpexCashExpenses, 0.01)
+        assertEquals(afterPay.liveCashInHand - 1200.0, afterOpex.liveCashInHand, 0.01)
+
+        // 3. Add CAPEX Cash expense of Rs. 800 -> liveCashInHand ALSO drops by Rs. 800,
+        //    while expectedClosingCash continues to exclude CAPEX
+        repository.addExpense(
+            categoryId = "cat_asset_machinery",
+            categoryName = "Asset / Machinery",
+            description = "RO Pressure Gauge",
+            amount = 800.0,
+            method = PaymentMethod.CASH,
+            payee = "Machinery Mart",
+            notes = "",
+            type = ExpenseType.CAPEX,
+            expenseDate = testDate,
+            paymentSource = PaymentSource.PAY_FROM_SALE
+        )
+        val afterCapex = repository.getDailyCashSummary(testDate)
+        assertEquals(baseline.liveCapexCashExpenses + 800.0, afterCapex.liveCapexCashExpenses, 0.01)
+        assertEquals(baseline.liveAllCashExpenses + 2000.0, afterCapex.liveAllCashExpenses, 0.01)
+        assertEquals(afterOpex.liveCashInHand - 800.0, afterCapex.liveCashInHand, 0.01)
+        // expectedClosingCash stays equal to afterOpex.expectedClosingCash (CAPEX excluded from closing formula)
+        assertEquals(afterOpex.expectedClosingCash, afterCapex.expectedClosingCash, 0.01)
+    }
 }
+
 

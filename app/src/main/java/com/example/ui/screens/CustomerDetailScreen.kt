@@ -136,12 +136,12 @@ fun CustomerDetailScreen(
                     }
                     IconButton(onClick = {
                         val statement = viewModel.generateCustomerStatement(currentCust)
-                        val sendIntent = Intent().apply {
-                            action = Intent.ACTION_SEND
-                            putExtra(Intent.EXTRA_TEXT, statement)
-                            type = "text/plain"
-                        }
-                        context.startActivity(Intent.createChooser(sendIntent, "Send Statement"))
+                        PdfGenerator.shareText(
+                            context = context,
+                            text = statement,
+                            subject = "Customer Statement - ${currentCust.name}",
+                            chooserTitle = "Send Statement"
+                        )
                     }) {
                         Icon(Icons.Default.Share, contentDescription = "Share", tint = Color.White)
                     }
@@ -231,11 +231,13 @@ fun CustomerDetailScreen(
                         Text("Address: ${currentCust.address.ifBlank { "—" }} (${currentCust.area.ifBlank { "—" }})$distanceSuffix", fontSize = 11.5.sp, color = TextPrimaryDark, fontWeight = FontWeight.Medium)
                         Text("Payment Cycle: ${currentCust.paymentCycle.label} • Phone: ${currentCust.phone.ifBlank { "—" }}", fontSize = 10.5.sp, color = TextSecondaryDark)
                         Text("Bottles with Customer: ${currentCust.emptyBottlesOwed} bottles", fontSize = 10.5.sp, color = WaterBlueDeep, fontWeight = FontWeight.Bold)
-                        if (currentCust.lastEditedAt > 0L && currentCust.lastEditedBy.isNotBlank()) {
+                        if (currentCust.lastEditedAt > 0L || currentCust.lastEditedBy.isNotBlank() || currentCust.editHistory.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(6.dp))
                             EditMetadataBadge(
                                 lastEditedAt = currentCust.lastEditedAt,
-                                lastEditedBy = currentCust.lastEditedBy
+                                lastEditedBy = currentCust.lastEditedBy,
+                                editHistory = currentCust.editHistory,
+                                recordTitle = currentCust.name
                             )
                         }
 
@@ -835,12 +837,12 @@ fun CustomerDetailScreen(
                                         periodDeliveries = ledgerDeliveries,
                                         periodPayments = ledgerPayments
                                     )
-                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "Customer Ledger - ${currentCust.name} ($rangeLabel)")
-                                        putExtra(Intent.EXTRA_TEXT, txt)
-                                    }
-                                    context.startActivity(Intent.createChooser(sendIntent, "Share Customer Ledger Text"))
+                                    PdfGenerator.shareText(
+                                        context = context,
+                                        text = txt,
+                                        subject = "Customer Ledger - ${currentCust.name} ($rangeLabel)",
+                                        chooserTitle = "Share Customer Ledger Text"
+                                    )
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),

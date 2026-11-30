@@ -1,6 +1,7 @@
 package com.example.util
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -15,6 +16,8 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.example.R
 import com.example.model.BottleSize
+import com.example.model.CashClosing
+import com.example.model.CashClosingSummary
 import com.example.model.Customer
 import com.example.model.Delivery
 import com.example.model.DeliveryStatus
@@ -556,7 +559,9 @@ object PdfGenerator {
 
         // Payment Amount Box
         paint.color = Color.rgb(240, 253, 244)
-        val amtRect = RectF(40f, y, 555f, y + 64f)
+        val hasDiscount = payment.discount > 0.0
+        val amtBoxHeight = if (hasDiscount) 80f else 64f
+        val amtRect = RectF(40f, y, 555f, y + amtBoxHeight)
         canvas.drawRoundRect(amtRect, 8f, 8f, paint)
         paint.color = Color.rgb(187, 247, 208)
         paint.style = Paint.Style.STROKE
@@ -567,9 +572,14 @@ object PdfGenerator {
         paint.color = Color.rgb(22, 101, 52)
         paint.textSize = 11f
         paint.isFakeBoldText = true
-        canvas.drawText("Amount Received (وصول شدہ رقم):", 56f, y + 26f, paint)
+        canvas.drawText("Amount Received (وصول شدہ رقم):", 56f, y + 24f, paint)
         paint.textSize = 18f
-        canvas.drawText("Rs. ${payment.amount.toInt()}", 56f, y + 50f, paint)
+        canvas.drawText("Rs. ${payment.amount.toInt()}", 56f, y + 48f, paint)
+        if (hasDiscount) {
+            paint.textSize = 10f
+            paint.color = Color.rgb(180, 83, 9)
+            canvas.drawText("Discount Allowed: Rs. ${payment.discount.toInt()}  •  Total Settled: Rs. ${payment.totalSettled.toInt()}", 56f, y + 68f, paint)
+        }
 
         if (customer != null) {
             paint.textSize = 11f
@@ -577,7 +587,7 @@ object PdfGenerator {
             canvas.drawText("Current Account Due: Rs. ${customer.currentBalance.coerceAtLeast(0.0).toInt()}", 330f, y + 38f, paint)
         }
 
-        y += 88f
+        y += amtBoxHeight + 24f
 
         if (payment.allocations.isNotEmpty()) {
             paint.color = Color.rgb(10, 37, 64)
@@ -1100,7 +1110,9 @@ object PdfGenerator {
         deliveries: List<Delivery>,
         payments: List<Payment>,
         expenses: List<Expense>,
-        bottleSizes: List<BottleSize> = emptyList()
+        bottleSizes: List<BottleSize> = emptyList(),
+        cashClosingSummary: CashClosingSummary? = null,
+        submittedCashClosing: CashClosing? = null
     ): File {
         val document = PdfDocument()
         try {
@@ -1746,6 +1758,97 @@ object PdfGenerator {
                 }
             }
 
+            // ==========================================================
+            // SECTION 5: DAILY CASH CLOSING (CASH IN HAND)
+            // ==========================================================
+            if (cashClosingSummary != null) {
+                fun fmtPdfRs(value: Double): String {
+                    val rounded = kotlin.math.round(kotlin.math.abs(value)).toLong()
+                    return if (value < -0.01) "-Rs. $rounded" else "Rs. $rounded"
+                }
+                val cashInTotal = cashClosingSummary.customerCashCollected + cashClosingSummary.otherCashIncome
+                val cashExpTotal = cashClosingSummary.liveAllCashExpenses + cashClosingSummary.cashRefunds
+                val hasSubmitted = submittedCashClosing != null
+                val boxHeight = if (hasSubmitted) 114f else 94f
+
+                y += 8f
+                ensureSpace(boxHeight + 36f)
+                drawSectionTitle(
+                    "5. DAILY CASH CLOSING (کیش کلوزنگ)",
+                    "Cash in Hand: ${fmtPdfRs(cashClosingSummary.liveCashInHand)}",
+                    Color.rgb(10, 37, 64)
+                )
+
+                val ccRect = RectF(30f, y, 565f, y + boxHeight)
+                paint.color = Color.rgb(248, 250, 252)
+                canvas.drawRoundRect(ccRect, 6f, 6f, paint)
+                paint.color = Color.rgb(148, 163, 184)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 0.9f
+                canvas.drawRoundRect(ccRect, 6f, 6f, paint)
+                paint.style = Paint.Style.FILL
+
+                var rowY = y + 17f
+                fun drawCashRow(label: String, value: String, valColor: Int, bold: Boolean = false) {
+                    paint.textSize = if (bold) 9.8f else 8.8f
+                    paint.isFakeBoldText = bold
+                    paint.color = if (bold) Color.rgb(10, 37, 64) else Color.rgb(51, 65, 85)
+                    canvas.drawText(label, 42f, rowY, paint)
+                    paint.color = valColor
+                    paint.isFakeBoldText = true
+                    val valWidth = paint.measureText(value)
+                    canvas.drawText(value, 553f - valWidth, rowY, paint)
+                    rowY += 18f
+                }
+
+                drawCashRow(
+                    "Last Day Cash in Hand (پچھلے دن کا بقایا کیش)",
+                    fmtPdfRs(cashClosingSummary.openingCash),
+                    Color.rgb(10, 37, 64)
+                )
+                drawCashRow(
+                    "+ Today Cash Collected (آج کی نقد وصولی)",
+                    "+Rs. ${kotlin.math.round(cashInTotal).toLong()}",
+                    Color.rgb(22, 101, 52)
+                )
+                val expLabel = if (cashClosingSummary.liveCapexCashExpenses > 0.0) {
+                    "- Today Expenses Minus (OPEX: Rs.${kotlin.math.round(cashClosingSummary.liveOpexCashExpenses).toLong()} + CAPEX: Rs.${kotlin.math.round(cashClosingSummary.liveCapexCashExpenses).toLong()})"
+                } else {
+                    "- Today Expenses Minus (آج کے نقد اخراجات)"
+                }
+                drawCashRow(
+                    expLabel,
+                    "-Rs. ${kotlin.math.round(cashExpTotal).toLong()}",
+                    Color.rgb(185, 28, 28)
+                )
+
+                paint.color = Color.rgb(203, 213, 225)
+                canvas.drawLine(40f, rowY - 11f, 555f, rowY - 11f, paint)
+                rowY += 3f
+
+                drawCashRow(
+                    "Cash in Hand (موجودہ کیش)",
+                    fmtPdfRs(cashClosingSummary.liveCashInHand),
+                    if (cashClosingSummary.liveCashInHand >= -0.01) Color.rgb(22, 101, 52) else Color.rgb(185, 28, 28),
+                    bold = true
+                )
+
+                if (submittedCashClosing != null) {
+                    val diffTag = when {
+                        submittedCashClosing.isBalanced -> "Balanced"
+                        submittedCashClosing.isShortage -> "Short Rs. ${kotlin.math.round(kotlin.math.abs(submittedCashClosing.difference)).toLong()}"
+                        else -> "Extra Rs. ${kotlin.math.round(submittedCashClosing.difference).toLong()}"
+                    }
+                    drawCashRow(
+                        "Actual Counted Drawer Cash ($diffTag)",
+                        fmtPdfRs(submittedCashClosing.actualClosingCash),
+                        if (submittedCashClosing.isBalanced) Color.rgb(22, 101, 52) else Color.rgb(180, 83, 9)
+                    )
+                }
+
+                y += boxHeight + 4f
+            }
+
             // Grand Summary Closing Box
             ensureSpace(74f)
             y += 8f
@@ -2046,6 +2149,30 @@ object PdfGenerator {
     }
 
     /**
+     * Shares plain text safely via Android's system share sheet.
+     */
+    fun shareText(
+        context: Context,
+        text: String,
+        subject: String = "",
+        chooserTitle: String = "Share Report"
+    ) {
+        try {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            val chooser = Intent.createChooser(intent, chooserTitle).apply {
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+        } catch (t: Throwable) {
+            Toast.makeText(context, "Unable to share text: ${t.message ?: "Error"}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
      * Shares a PDF file using Android's FileProvider and Intent.ACTION_SEND.
      */
     fun sharePdf(context: Context, file: File, chooserTitle: String) {
@@ -2059,9 +2186,11 @@ object PdfGenerator {
                 type = "application/pdf"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, chooserTitle)
+                clipData = ClipData.newRawUri(chooserTitle, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val chooser = Intent.createChooser(intent, chooserTitle).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
@@ -2071,7 +2200,8 @@ object PdfGenerator {
     }
 
     /**
-     * Shares a PDF file directly to WhatsApp if installed, otherwise opens Android share chooser.
+     * Shares a PDF file directly to WhatsApp or WhatsApp Business if installed,
+     * otherwise opens Android share chooser.
      */
     fun sharePdfToWhatsApp(context: Context, file: File, caption: String = "", chooserTitle: String) {
         try {
@@ -2080,25 +2210,37 @@ object PdfGenerator {
                 return
             }
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val waIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/pdf"
-                `package` = "com.whatsapp"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val whatsAppPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
+            var launched = false
+            for (pkg in whatsAppPackages) {
+                val waIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/pdf"
+                    `package` = pkg
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
+                    clipData = ClipData.newRawUri(chooserTitle, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(waIntent)
+                    launched = true
+                    break
+                } catch (_: Throwable) {
+                    // Try next package
+                }
             }
-            try {
-                context.startActivity(waIntent)
-            } catch (_: Throwable) {
+            if (!launched) {
                 val fallback = Intent(Intent.ACTION_SEND).apply {
                     type = "application/pdf"
                     putExtra(Intent.EXTRA_STREAM, uri)
                     putExtra(Intent.EXTRA_SUBJECT, chooserTitle)
                     if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
+                    clipData = ClipData.newRawUri(chooserTitle, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 val chooser = Intent.createChooser(fallback, chooserTitle).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(chooser)

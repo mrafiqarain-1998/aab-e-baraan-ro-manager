@@ -45,7 +45,9 @@ data class Customer(
     val createdByUid: String = "",
     val createdAt: Long = 0L,
     val lastEditedAt: Long = 0L,
-    val lastEditedBy: String = ""
+    val lastEditedBy: String = "",
+    val lastEditedByUid: String = "",
+    val editHistory: List<RecordEditHistoryEntry> = emptyList()
 ) {
     val effectiveSecurityDeposit: Double get() = if (securityDeposit > 0) securityDeposit else bottleDeposit
 

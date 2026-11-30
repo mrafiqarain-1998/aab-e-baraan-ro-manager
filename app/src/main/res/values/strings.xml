@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Aab-e-Baraan</string>
+    <string name="firebase_rtdb_url" translatable="false">https://aab-e-baraan-ro-manager-default-rtdb.firebaseio.com</string>
 </resources>

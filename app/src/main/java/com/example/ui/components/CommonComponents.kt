@@ -43,7 +43,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.model.AppModule
+import com.example.model.PermissionAction
+import com.example.model.PermissionDefaults
+import com.example.model.RecordEditHistoryEntry
 import com.example.model.RecordViewEntry
+import com.example.model.UserAccount
 import com.example.model.UserRole
 import com.example.ui.theme.*
 import java.text.SimpleDateFormat
@@ -712,177 +717,6 @@ fun AabTopAppBar(
                                     }
                                 )
 
-                                if (canManageStaff && onNavigateToUserManagement != null) {
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(
-                                                    text = "Staff ID & Permissions",
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = WaterNavyPrimary,
-                                                    fontSize = 11.5.sp
-                                                )
-                                                Text(
-                                                    text = "عملہ اکاؤنٹس، پاس ورڈ اور اختیارات",
-                                                    fontSize = 9.5.sp,
-                                                    color = TextSecondaryDark
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            showRoleMenu = false
-                                            onNavigateToUserManagement()
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Default.Security,
-                                                contentDescription = null,
-                                                tint = WaterNavyPrimary
-                                            )
-                                        }
-                                    )
-                                }
-
-                                if (onToggleNotifications != null) {
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                                    Text(
-                                                        text = if (notificationsEnabled) "Notifications: ON" else "Notifications: OFF",
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (notificationsEnabled) WaterNavyPrimary else ErrorRed,
-                                                        fontSize = 11.5.sp
-                                                    )
-                                                    Text(
-                                                        text = if (notificationsEnabled) "نوٹیفکیشنز آن ہیں (بند کرنے کیلئے کلک کریں)" else "نوٹیفکیشنز بند ہیں (آن کرنے کیلئے کلک کریں)",
-                                                        fontSize = 9.sp,
-                                                        color = TextSecondaryDark
-                                                    )
-                                                }
-                                                Switch(
-                                                    checked = notificationsEnabled,
-                                                    onCheckedChange = { onToggleNotifications(it) },
-                                                    colors = SwitchDefaults.colors(
-                                                        checkedThumbColor = Color.White,
-                                                        checkedTrackColor = SuccessGreen,
-                                                        uncheckedThumbColor = Color.White,
-                                                        uncheckedTrackColor = ErrorRed.copy(alpha = 0.55f)
-                                                    )
-                                                )
-                                            }
-                                        },
-                                        onClick = { onToggleNotifications(!notificationsEnabled) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = if (notificationsEnabled) Icons.Default.NotificationsActive else Icons.Default.NotificationsOff,
-                                                contentDescription = "Toggle Notifications",
-                                                tint = if (notificationsEnabled) SuccessGreen else ErrorRed
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("menu_toggle_notifications")
-                                    )
-                                }
-
-                                if (onNavigateToSyncCenter != null) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(
-                                                    text = if (pendingSyncCount > 0) "Sync & Branches ($pendingSyncCount)" else "Sync & Branches",
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = WaterNavyPrimary,
-                                                    fontSize = 11.5.sp
-                                                )
-                                                Text(
-                                                    text = "آف لائن سنک اور برانچز",
-                                                    fontSize = 9.5.sp,
-                                                    color = TextSecondaryDark
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            showRoleMenu = false
-                                            onNavigateToSyncCenter()
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Default.CloudDone,
-                                                contentDescription = null,
-                                                tint = WaterNavyPrimary
-                                            )
-                                        }
-                                    )
-                                }
-
-                                if (canViewAudit && onNavigateToAuditHistory != null) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(
-                                                    text = "Audit Trail History",
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = WaterNavyPrimary,
-                                                    fontSize = 11.5.sp
-                                                )
-                                                Text(
-                                                    text = "تمام تبدیلیوں اور لاگ ان کا ریکارڈ",
-                                                    fontSize = 9.5.sp,
-                                                    color = TextSecondaryDark
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            showRoleMenu = false
-                                            onNavigateToAuditHistory()
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Default.History,
-                                                contentDescription = null,
-                                                tint = WaterNavyPrimary
-                                            )
-                                        }
-                                    )
-                                }
-
-                                if (canManageBackup && onNavigateToBackupRestore != null) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(
-                                                    text = "Backup & Restore Database",
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = WaterNavyPrimary,
-                                                    fontSize = 11.5.sp
-                                                )
-                                                Text(
-                                                    text = "ڈیٹا بیک اپ اور محفوظ بحالی نظام",
-                                                    fontSize = 9.5.sp,
-                                                    color = TextSecondaryDark
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            showRoleMenu = false
-                                            onNavigateToBackupRestore()
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Default.Backup,
-                                                contentDescription = null,
-                                                tint = WaterNavyPrimary
-                                            )
-                                        }
-                                    )
-                                }
-
                                 if (onLogout != null) {
                                     HorizontalDivider()
                                     DropdownMenuItem(
@@ -1261,6 +1095,37 @@ fun NewItemBadge(
 }
 
 /**
+ * Compact clickable "EDITED" badge shown to OTHER users whenever a Customer, Delivery,
+ * Expense, or Payment is edited — clears immediately once the user views/taps it
+ * (matching NewItemBadge behavior), and reappears automatically if edited again later.
+ */
+@Composable
+fun EditedItemBadge(
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = Color(0xFFD97706),
+        shadowElevation = 1.dp,
+        modifier = modifier
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .semantics { contentDescription = "Edited item" }
+    ) {
+        Text(
+            text = "EDITED",
+            color = Color.White,
+            fontSize = 7.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.4.sp,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+        )
+    }
+}
+
+/**
  * Smoothly blinking orange indicator dot shown on Customers whose profile details
  * are incomplete — continues blinking until all required customer details are filled.
  */
@@ -1341,48 +1206,222 @@ fun formatEditTimestamp(epochMillis: Long): String {
 /**
  * Reusable Edit Metadata strip shown ONLY inside internal Detail views
  * (Delivery Detail, Expense Detail, Customer Detail, Payment Detail) — NEVER on invoices or PDFs.
+ * Clicking this strip directly opens the chronological Edit History Dialog (no separate button/field).
  */
 @Composable
 fun EditMetadataBadge(
     lastEditedAt: Long,
     lastEditedBy: String,
     lastEditNote: String = "",
+    editHistory: List<RecordEditHistoryEntry> = emptyList(),
+    recordTitle: String = "",
     modifier: Modifier = Modifier
 ) {
-    if (lastEditedAt <= 0L && lastEditedBy.isBlank() && lastEditNote.isBlank()) return
+    if (lastEditedAt <= 0L && lastEditedBy.isBlank() && lastEditNote.isBlank() && editHistory.isEmpty()) return
     val formattedTime = if (lastEditedAt > 0L) formatEditTimestamp(lastEditedAt) else ""
-    val editor = lastEditedBy.ifBlank { "Staff" }
+    val editor = lastEditedBy.ifBlank { editHistory.lastOrNull()?.editedBy.orEmpty().ifBlank { "Staff" } }
+    var showHistoryDialog by remember { mutableStateOf(false) }
+
+    val effectiveHistory = remember(editHistory, lastEditedAt, lastEditedBy, lastEditNote) {
+        if (editHistory.isNotEmpty()) {
+            editHistory.sortedByDescending { it.editedAt }
+        } else {
+            val parsedChanges = lastEditNote
+                .split("•")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            listOf(
+                RecordEditHistoryEntry(
+                    editedAt = lastEditedAt,
+                    editedBy = editor,
+                    changes = parsedChanges.ifEmpty { listOf("Record edited") },
+                    note = ""
+                )
+            )
+        }
+    }
+
+    if (showHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showHistoryDialog = false },
+            containerColor = Color.White,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.History,
+                    contentDescription = "Edit History",
+                    tint = WarningAmber,
+                    modifier = Modifier.size(28.dp)
+                )
+            },
+            title = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Edit History (تبدیلی کی تاریخچہ)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = WaterNavyPrimary
+                    )
+                    if (recordTitle.isNotBlank()) {
+                        Text(
+                            text = recordTitle,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextSecondaryDark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    effectiveHistory.forEachIndexed { idx, entry ->
+                        val revNumber = effectiveHistory.size - idx
+                        val entryTime = if (entry.editedAt > 0L) formatEditTimestamp(entry.editedAt) else "—"
+                        val entryEditor = entry.editedBy.ifBlank { "Staff" }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (idx == 0) Color(0xFFFFF7ED) else Color(0xFFF8FAFC),
+                            border = BorderStroke(
+                                1.dp,
+                                if (idx == 0) Color(0xFFFED7AA) else BorderLight
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("edit_history_entry_$revNumber")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = if (idx == 0) WarningAmber else WaterNavyPrimary
+                                        ) {
+                                            Text(
+                                                text = "#$revNumber",
+                                                color = Color.White,
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = entryEditor,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = WaterNavyPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = entryTime,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextSecondaryDark
+                                    )
+                                }
+
+                                if (entry.changes.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        entry.changes.forEach { change ->
+                                            Text(
+                                                text = "• $change",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = TextPrimaryDark,
+                                                lineHeight = 14.sp
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (entry.note.isNotBlank()) {
+                                    Text(
+                                        text = "Reason: ${entry.note}",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF9A3412)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showHistoryDialog = false },
+                    colors = waterPrimaryButtonColors(),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.testTag("close_edit_history_dialog_btn")
+                ) {
+                    Text("Close", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = Color(0xFFFFF7ED),
         border = BorderStroke(1.dp, Color(0xFFFED7AA)),
         modifier = modifier
             .fillMaxWidth()
+            .clickable { showHistoryDialog = true }
             .testTag("edit_metadata_badge")
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
                 imageVector = Icons.Default.EditNote,
-                contentDescription = "Edit History",
+                contentDescription = "Tap to view edit history",
                 tint = WarningAmber,
-                modifier = Modifier
-                    .padding(top = 1.dp)
-                    .size(16.dp)
+                modifier = Modifier.size(16.dp)
             )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = "Edited by $editor",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF9A3412)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Edited by $editor",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF9A3412)
+                    )
+                    if (effectiveHistory.size > 1) {
+                        Text(
+                            text = "(${effectiveHistory.size} edits)",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFC2410C)
+                        )
+                    }
+                }
                 if (formattedTime.isNotBlank()) {
                     Text(
                         text = "Last Edited: $formattedTime",
@@ -1402,6 +1441,12 @@ fun EditMetadataBadge(
                     )
                 }
             }
+            Icon(
+                imageVector = Icons.Default.History,
+                contentDescription = "Open edit history",
+                tint = Color(0xFFC2410C),
+                modifier = Modifier.size(15.dp)
+            )
         }
     }
 }
@@ -1771,9 +1816,11 @@ fun formatFullTimestamp(timestampMs: Long): String {
 fun AdminSeenEyeBadge(
     viewedBy: List<RecordViewEntry>,
     onClick: () -> Unit,
+    totalEligibleUsers: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val count = viewedBy.size
+    val badgeText = if (totalEligibleUsers > 0) "$count/$totalEligibleUsers" else "$count"
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = Color(0xFFE0F2FE),
@@ -1782,7 +1829,7 @@ fun AdminSeenEyeBadge(
             .heightIn(min = 34.dp)
             .clickable(onClick = onClick)
             .testTag("admin_seen_eye_btn")
-            .semantics { contentDescription = "Seen by $count users. Tap to view list." }
+            .semantics { contentDescription = "Seen by $badgeText users. Tap to view full list." }
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
@@ -1796,7 +1843,7 @@ fun AdminSeenEyeBadge(
                 modifier = Modifier.size(16.dp)
             )
             Text(
-                text = "$count",
+                text = badgeText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = WaterNavyPrimary
@@ -1806,20 +1853,50 @@ fun AdminSeenEyeBadge(
 }
 
 /**
- * Admin-only dialog listing all users who have viewed a Delivery or Expense transaction.
+ * Admin-only dialog listing all users who HAVE viewed a Delivery or Expense transaction,
+ * AND all other active staff users who have NOT viewed it yet.
  */
 @Composable
 fun TransactionViewersDialog(
     title: String,
     viewedBy: List<RecordViewEntry>,
+    allUsers: List<UserAccount> = emptyList(),
+    requiredModule: AppModule? = null,
     onDismiss: () -> Unit
 ) {
     val sortedViewers = remember(viewedBy) {
         viewedBy.sortedByDescending { it.viewedAt }
     }
+    val seenKeys = remember(sortedViewers) {
+        buildSet {
+            sortedViewers.forEach { v ->
+                if (v.userId.isNotBlank()) add(v.userId.trim().lowercase())
+                if (v.userName.isNotBlank()) add(v.userName.trim().lowercase())
+            }
+        }
+    }
+    val unseenUsers = remember(allUsers, seenKeys, requiredModule) {
+        allUsers.filter { acc ->
+            if (!acc.active) return@filter false
+            if (requiredModule != null && !acc.isSuperAdmin && acc.role != UserRole.ADMIN) {
+                val effectivePerms = if (!acc.hasExplicitPermissions && acc.permissions.isEmpty()) {
+                    PermissionDefaults.defaultPermissionsForRole(acc.role)
+                } else {
+                    acc.permissions
+                }
+                if (PermissionAction.VIEW.name !in effectivePerms[requiredModule.name].orEmpty()) {
+                    return@filter false
+                }
+            }
+            val candidateKeys = listOf(acc.id, acc.uid, acc.username, acc.name)
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+            candidateKeys.none { it in seenKeys }
+        }.sortedBy { it.name.lowercase() }
+    }
 
     MobileFormDialog(
-        title = "Seen By (دیکھنے والے صارفین)",
+        title = "Seen Status (دیکھنے والوں کی تفصیل)",
         subtitle = title,
         onDismiss = onDismiss,
         accentColor = WaterNavyPrimary,
@@ -1834,6 +1911,32 @@ fun TransactionViewersDialog(
             }
         }
     ) {
+        // Section 1: Seen By
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Seen By (دیکھ لیا)",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = SuccessGreen
+            )
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = SuccessGreenLight
+            ) {
+                Text(
+                    text = "${sortedViewers.size} user${if (sortedViewers.size == 1) "" else "s"}",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SuccessGreen,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        }
+
         if (sortedViewers.isEmpty()) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -1842,7 +1945,7 @@ fun TransactionViewersDialog(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1854,23 +1957,24 @@ fun TransactionViewersDialog(
                     )
                     Text(
                         text = "No views recorded yet.\nابھی تک کسی صارف نے نہیں دیکھا۔",
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         color = TextSecondaryDark
                     )
                 }
             }
         } else {
-            Text(
-                text = "Viewed by ${sortedViewers.size} user${if (sortedViewers.size == 1) "" else "s"}",
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextSecondaryDark
-            )
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 sortedViewers.forEachIndexed { idx, entry ->
+                    val matchedAcc = allUsers.find { acc ->
+                        acc.id.equals(entry.userId, ignoreCase = true) ||
+                            acc.uid.equals(entry.userId, ignoreCase = true) ||
+                            acc.username.equals(entry.userId, ignoreCase = true) ||
+                            acc.name.equals(entry.userName, ignoreCase = true)
+                    }
+                    val roleLabel = entry.userRole.ifBlank { matchedAcc?.role?.displayName.orEmpty() }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (idx == 0) WaterSkyLight.copy(alpha = 0.6f) else Color(0xFFF8FAFC),
+                        color = if (idx == 0) WaterSkyLight.copy(alpha = 0.65f) else Color(0xFFF8FAFC),
                         border = BorderStroke(1.dp, BorderLight),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1888,27 +1992,46 @@ fun TransactionViewersDialog(
                             ) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = WaterNavyPrimary.copy(alpha = 0.12f),
-                                    modifier = Modifier.size(28.dp)
+                                    color = WaterNavyPrimary.copy(alpha = 0.14f),
+                                    modifier = Modifier.size(30.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Person,
-                                            contentDescription = null,
-                                            tint = WaterNavyPrimary,
-                                            modifier = Modifier.size(15.dp)
+                                        Text(
+                                            text = entry.userName.ifBlank { "U" }.take(1).uppercase(),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = WaterNavyPrimary
                                         )
                                     }
                                 }
                                 Column {
-                                    Text(
-                                        text = entry.userName.ifBlank { "Staff" },
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = WaterNavyPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.userName.ifBlank { "Staff" },
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = WaterNavyPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (roleLabel.isNotBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = WaterNavyPrimary.copy(alpha = 0.08f)
+                                            ) {
+                                                Text(
+                                                    text = roleLabel,
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = WaterNavyPrimary,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
                                         text = formatFullTimestamp(entry.viewedAt),
                                         fontSize = 9.5.sp,
@@ -1923,6 +2046,119 @@ fun TransactionViewersDialog(
                                 tint = SuccessGreen,
                                 modifier = Modifier.size(16.dp)
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 2: Not Seen Yet (Other Active Users)
+        if (allUsers.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Not Seen Yet (ابھی نہیں دیکھا)",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = WarningOrange
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (unseenUsers.isEmpty()) SuccessGreenLight else WarningOrangeLight
+                ) {
+                    Text(
+                        text = if (unseenUsers.isEmpty()) "All Seen" else "${unseenUsers.size} pending",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (unseenUsers.isEmpty()) SuccessGreen else WarningOrange,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            if (unseenUsers.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SuccessGreenLight.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = SuccessGreen, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "All active staff members have seen this record.",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SuccessGreen
+                        )
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    unseenUsers.forEach { acc ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFFAFAFA),
+                            border = BorderStroke(1.dp, BorderLight),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFFE2E8F0),
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = acc.name.ifBlank { acc.username }.take(1).uppercase(),
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = TextSecondaryDark
+                                            )
+                                        }
+                                    }
+                                    Column {
+                                        Text(
+                                            text = acc.name.ifBlank { acc.username },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = TextPrimaryDark,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${acc.role.displayName} • Not viewed yet",
+                                            fontSize = 9.sp,
+                                            color = TextMuted
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Default.VisibilityOff,
+                                    contentDescription = "Not Seen",
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                         }
                     }
                 }

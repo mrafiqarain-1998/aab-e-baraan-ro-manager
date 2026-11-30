@@ -199,6 +199,7 @@ fun CostingSubTab(
     val deliveries by viewModel.deliveries.collectAsState()
     val expenses by viewModel.expenses.collectAsState()
     val payments by viewModel.payments.collectAsState()
+    val cashClosings by viewModel.cashClosings.collectAsState()
 
     val todayDate = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
     var selectedPnlPeriod by remember { mutableStateOf(CostingReportPeriod.DAILY) }
@@ -206,6 +207,17 @@ fun CostingSubTab(
     var selectedMonth by remember { mutableStateOf(todayDate.take(7)) }
     var showMonthPickerDialog by remember { mutableStateOf(false) }
     var costingToDelete by remember { mutableStateOf<BottleCostingRecord?>(null) }
+
+    val dailyCashSummary = remember(selectedPnlPeriod, pnlReferenceDate, deliveries, payments, expenses, cashClosings) {
+        if (selectedPnlPeriod == CostingReportPeriod.DAILY) {
+            viewModel.getDailyCashSummary(pnlReferenceDate)
+        } else null
+    }
+    val dailySubmittedClosing = remember(selectedPnlPeriod, pnlReferenceDate, cashClosings) {
+        if (selectedPnlPeriod == CostingReportPeriod.DAILY) {
+            cashClosings.filter { it.date == pnlReferenceDate }.maxByOrNull { it.closedAt }
+        } else null
+    }
 
     val pnlReport = remember(
         selectedPnlPeriod,
@@ -445,7 +457,9 @@ fun CostingSubTab(
                         selectedMonth = newDate.take(7)
                     }
                 },
-                report = pnlReport
+                report = pnlReport,
+                dailyCashSummary = dailyCashSummary,
+                dailySubmittedClosing = dailySubmittedClosing
             )
         }
 

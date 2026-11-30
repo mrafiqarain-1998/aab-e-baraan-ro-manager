@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,10 +34,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.model.*
+import com.example.ui.components.AiAlertDetailDialog
 import com.example.ui.components.BlinkingOrangeDot
 import com.example.ui.components.CompactFormTextField
+import com.example.ui.components.EditedItemBadge
+import com.example.ui.components.InlineAiRowIndicators
 import com.example.ui.components.NewItemBadge
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.aiAuditCardBorder
+import com.example.ui.components.aiAuditCardContainerColor
 import com.example.ui.theme.*
 import com.example.viewmodel.WaterPlantViewModel
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,11 +62,20 @@ fun CustomerListScreen(
     viewModel: WaterPlantViewModel,
     onCustomerClick: (Customer) -> Unit,
     onNavigateToNewDelivery: (Customer) -> Unit,
-    onNavigateToReceivePayment: (Customer) -> Unit
+    onNavigateToReceivePayment: (Customer) -> Unit,
+    tabReselectCounter: Int = 0
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(tabReselectCounter) {
+        if (tabReselectCounter > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
     val customers by viewModel.customers.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
     val seenRecordKeys by viewModel.seenRecordKeys.collectAsState()
+    val aiSettings by viewModel.aiSettings.collectAsState()
+    val allAiAlerts by viewModel.allAiAlerts.collectAsState()
     val canAddCustomer = viewModel.hasPermission(AppModule.CUSTOMERS, PermissionAction.ADD)
     val canAddDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)
     val isViewOnly = !canAddDelivery
@@ -76,6 +91,7 @@ fun CustomerListScreen(
     var customerToEdit by remember { mutableStateOf<Customer?>(null) }
     var customerForBottleRate by remember { mutableStateOf<Customer?>(null) }
     var customerForSecurityDeposit by remember { mutableStateOf<Customer?>(null) }
+    var activeAiAlert by remember { mutableStateOf<AiAlertItem?>(null) }
 
     val filteredCustomers = remember(customers, searchQuery, selectedTypeFilter, showOnlyDebt, statusFilter) {
         val q = searchQuery.trim().lowercase()
@@ -326,6 +342,7 @@ fun CustomerListScreen(
 
             // Customer List (Slightly narrower centered cards)
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
@@ -401,33 +418,50 @@ fun CustomerListScreen(
                             seenKeys = seenRecordKeys,
                             user = currentUser
                         )
+                        val isEditedCustomer = viewModel.isRecordEditedUnseenForCurrentUser(
+                            type = "customer",
+                            recordId = customer.id,
+                            lastEditedAt = customer.lastEditedAt,
+                            lastEditedByUid = customer.lastEditedByUid,
+                            lastEditedByName = customer.lastEditedBy,
+                            seenKeys = seenRecordKeys,
+                            user = currentUser
+                        )
+                        val custAiAlerts = remember(allAiAlerts, customer.id) {
+                            allAiAlerts.filter { it.targetType == AiTargetType.CUSTOMER && it.targetId == customer.id }
+                        }
                         CustomerCard(
                             customer = customer,
                             effectiveDue = viewModel.getCustomerTotalDue(customer),
                             isNew = isNewCustomer,
-                            onDismissNew = { viewModel.markRecordSeen("customer", customer.id) },
+                            isEdited = isEditedCustomer,
+                            aiAlerts = custAiAlerts,
+                            aiSettings = aiSettings,
+                            onOpenAiAlert = { activeAiAlert = it },
+                            onDismissNew = { viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt) },
+                            onDismissEdited = { viewModel.markRecordEditSeen("customer", customer.id, customer.lastEditedAt) },
                             onClick = {
-                                viewModel.markRecordSeen("customer", customer.id)
+                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
                                 onCustomerClick(customer)
                             },
                             onEdit = {
-                                viewModel.markRecordSeen("customer", customer.id)
+                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
                                 customerToEdit = customer
                             },
                             onOpenBottleRates = {
-                                viewModel.markRecordSeen("customer", customer.id)
+                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
                                 customerForBottleRate = customer
                             },
                             onOpenSecurityDeposit = {
-                                viewModel.markRecordSeen("customer", customer.id)
+                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
                                 customerForSecurityDeposit = customer
                             },
                             onDeliver = {
-                                viewModel.markRecordSeen("customer", customer.id)
+                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
                                 onNavigateToNewDelivery(customer)
                             },
                             onReceivePayment = {
-                                viewModel.markRecordSeen("customer", customer.id)
+                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
                                 onNavigateToReceivePayment(customer)
                             },
                             isViewOnly = isViewOnly
@@ -436,6 +470,24 @@ fun CustomerListScreen(
                 }
             }
         }
+    }
+
+    if (activeAiAlert != null) {
+        AiAlertDetailDialog(
+            alert = activeAiAlert!!,
+            settings = aiSettings,
+            onToggleLanguage = { viewModel.toggleAiLanguage() },
+            onApplyFix = { alert ->
+                if (alert.fixActionType == AiFixActionType.OPEN_RECEIVE_PAYMENT) {
+                    val target = customers.find { it.id == alert.fixPayload || it.id == alert.targetId }
+                    if (target != null) onNavigateToReceivePayment(target)
+                } else {
+                    viewModel.applyAiAlertFix(alert)
+                }
+            },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onDismiss = { activeAiAlert = null }
+        )
     }
 
     if (showAddDialog) {
@@ -497,7 +549,12 @@ fun CustomerCard(
     onOpenSecurityDeposit: () -> Unit,
     onDeliver: () -> Unit,
     onReceivePayment: () -> Unit,
-    isViewOnly: Boolean = false
+    isViewOnly: Boolean = false,
+    isEdited: Boolean = false,
+    onDismissEdited: () -> Unit = {},
+    aiAlerts: List<AiAlertItem> = emptyList(),
+    aiSettings: AiSettings = AiSettings(),
+    onOpenAiAlert: (AiAlertItem) -> Unit = {}
 ) {
     val context = LocalContext.current
     val missingDetails = remember(customer.name, customer.phone, customer.whatsapp, customer.area, customer.address) {
@@ -507,7 +564,8 @@ fun CustomerCard(
 
     Card(
         shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = aiAuditCardContainerColor(aiAlerts, aiSettings, Color.White)),
+        border = aiAuditCardBorder(aiAlerts, aiSettings, null),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp),
         modifier = Modifier
             .fillMaxWidth(0.94f)
@@ -515,7 +573,7 @@ fun CustomerCard(
             .testTag("customer_card_${customer.id}")
     ) {
         Column(modifier = Modifier.padding(11.dp)) {
-            // Row 1: Customer Number & Customer Name + Blinking Orange Missing-Detail Dot + NEW Badge
+            // Row 1: Customer Number & Customer Name + Blinking Orange Missing-Detail Dot + NEW Badge + Inline AI Alerts
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -548,6 +606,15 @@ fun CustomerCard(
                     modifier = Modifier.weight(1f)
                 )
 
+                if (aiSettings.enabled && aiAlerts.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    InlineAiRowIndicators(
+                        alerts = aiAlerts,
+                        settings = aiSettings,
+                        onOpenAlert = onOpenAiAlert
+                    )
+                }
+
                 if (hasMissingDetails) {
                     Spacer(modifier = Modifier.width(4.dp))
                     BlinkingOrangeDot(
@@ -562,6 +629,14 @@ fun CustomerCard(
                     NewItemBadge(
                         onClick = onDismissNew,
                         modifier = Modifier.testTag("new_customer_badge_${customer.id}")
+                    )
+                }
+
+                if (isEdited) {
+                    Spacer(modifier = Modifier.width(5.dp))
+                    EditedItemBadge(
+                        onClick = onDismissEdited,
+                        modifier = Modifier.testTag("edited_customer_badge_${customer.id}")
                     )
                 }
             }

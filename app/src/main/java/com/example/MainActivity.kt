@@ -27,22 +27,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.credentials.CredentialManager
+import com.example.ai.configureAppCheck
 import com.example.auth.GoogleSignInHelper
 import com.example.data.AppUpdateChecker
+import com.example.model.AiAlertItem
+import com.example.model.AiFixActionType
 import com.example.model.Customer
 import com.example.ui.components.AabLogoWatermarkOverlay
 import com.example.ui.components.AabTopAppBar
+import com.example.ui.components.AiAlertsInsightsDialog
 import com.example.ui.screens.*
 import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.DarkTextSecondary
+import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.SuccessGreenLight
 import com.example.ui.theme.TextSecondaryDark
+import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WaterAqua
 import com.example.ui.theme.WaterBlueDeep
+import com.example.ui.theme.WaterCyanBright
 import com.example.ui.theme.WaterMint
 import com.example.ui.theme.WaterNavyPrimary
 import com.example.ui.theme.WaterSkySurface
@@ -55,6 +65,7 @@ enum class AppScreen(val title: String, val urduTitle: String, val icon: ImageVe
     DELIVERIES("Deliveries", "ترسیلات", Icons.Default.LocalShipping),
     CUSTOMERS("Customers", "گاہک", Icons.Default.People),
     STOCK("Stock & Cost", "اسٹاک و لاگت", Icons.Default.Inventory2),
+    SETTINGS("Settings", "سیٹنگز", Icons.Default.Settings),
     CASH_CLOSING("Cash Closing", "کیش بندش", Icons.Default.PointOfSale),
     EXPENSES("Expenses", "اخراجات", Icons.Default.ReceiptLong),
     REPORTS("Reports", "رپورٹ", Icons.Default.Assessment),
@@ -75,6 +86,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         TransactionNotificationHelper.createNotificationChannel(applicationContext)
         TransactionNotificationHelper.scheduleBackgroundSyncWorker(applicationContext)
@@ -165,6 +177,10 @@ fun MainAppScaffold(
         viewModel.hasPermission(com.example.model.AppModule.PAYMENTS_BALANCES, com.example.model.PermissionAction.APPROVE) ||
         viewModel.hasPermission(com.example.model.AppModule.STAFF_MANAGEMENT, com.example.model.PermissionAction.MANAGE)
     val notificationsEnabled by viewModel.notificationsEnabled.collectAsState()
+    val aiSettings by viewModel.aiSettings.collectAsState()
+    val allAiAlerts by viewModel.allAiAlerts.collectAsState()
+    val onlineAiState by viewModel.onlineAiState.collectAsState()
+    val customers by viewModel.customers.collectAsState()
 
     val permittedNavItems = remember(
         currentUser,
@@ -180,6 +196,7 @@ fun MainAppScaffold(
             if (canViewExpenses) add(AppScreen.EXPENSES)
             if (canViewCustomers) add(AppScreen.CUSTOMERS)
             if (canViewStock) add(AppScreen.STOCK)
+            add(AppScreen.SETTINGS)
         }
     }
 
@@ -189,6 +206,7 @@ fun MainAppScaffold(
         AppScreen.CUSTOMERS, AppScreen.CUSTOMER_DETAIL -> canViewCustomers
         AppScreen.EXPENSES -> canViewExpenses
         AppScreen.STOCK -> canViewStock
+        AppScreen.SETTINGS -> true
         AppScreen.REPORTS -> canViewReports
         AppScreen.NEW_DELIVERY -> canAddDelivery
         AppScreen.RECEIVE_PAYMENT -> canAddPayment
@@ -201,10 +219,17 @@ fun MainAppScaffold(
         AppScreen.APPROVALS -> canAccessApprovals
     }
 
-    val initialTab = permittedNavItems.firstOrNull() ?: AppScreen.SYNC_CENTER
-    var currentScreen by remember { mutableStateOf(initialTab) }
-    var screenStack by remember { mutableStateOf(listOf(initialTab)) }
+    val homeTab = if (AppScreen.DASHBOARD in permittedNavItems) {
+        AppScreen.DASHBOARD
+    } else {
+        permittedNavItems.firstOrNull() ?: AppScreen.SETTINGS
+    }
+    var currentScreen by remember { mutableStateOf(homeTab) }
+    var screenStack by remember { mutableStateOf(listOf(homeTab)) }
     var activeCustomerForAction by remember { mutableStateOf<Customer?>(null) }
+    var tabReselectCounter by remember { mutableStateOf(0) }
+    var showAiInsightsPanel by remember { mutableStateOf(false) }
+    var settingsInitialTab by remember { mutableStateOf(SettingsSubTab.AI) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -233,12 +258,38 @@ fun MainAppScaffold(
                 return
             }
         }
-        val fallback = permittedNavItems.firstOrNull() ?: AppScreen.SYNC_CENTER
-        screenStack = listOf(fallback)
-        currentScreen = fallback
+        if (currentScreen != homeTab) {
+            screenStack = listOf(homeTab)
+            currentScreen = homeTab
+        }
     }
 
-    BackHandler(enabled = screenStack.size > 1) {
+    fun handleAiFixAction(alert: AiAlertItem) {
+        when (alert.fixActionType) {
+            AiFixActionType.OPEN_CASH_CLOSING -> {
+                showAiInsightsPanel = false
+                navigateTo(AppScreen.CASH_CLOSING)
+            }
+            AiFixActionType.OPEN_RECEIVE_PAYMENT -> {
+                showAiInsightsPanel = false
+                val targetCustomer = customers.find {
+                    it.id == alert.fixPayload || it.id == alert.targetId
+                }
+                activeCustomerForAction = targetCustomer
+                navigateTo(AppScreen.RECEIVE_PAYMENT)
+            }
+            AiFixActionType.OPEN_INVENTORY -> {
+                showAiInsightsPanel = false
+                navigateTo(AppScreen.STOCK)
+            }
+            else -> {
+                viewModel.applyAiAlertFix(alert)
+            }
+        }
+    }
+
+    // Back press from any sub-screen pops stack; from any non-Dashboard tab goes to Dashboard first; from Dashboard exits app.
+    BackHandler(enabled = screenStack.size > 1 || currentScreen != homeTab) {
         navigateBack()
     }
 
@@ -359,6 +410,46 @@ fun MainAppScaffold(
                         }
                     } else null,
                     actions = {
+                        TooltipBox(
+                            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                            tooltip = { PlainTooltip { Text("AI Alerts & Insights") } },
+                            state = rememberTooltipState()
+                        ) {
+                            Box(contentAlignment = Alignment.TopEnd) {
+                                IconButton(
+                                    onClick = { showAiInsightsPanel = true },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("topbar_ai_insights_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = "AI Alerts & Insights",
+                                        tint = if (aiSettings.enabled) WaterCyanBright else Color.White.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                if (aiSettings.enabled && allAiAlerts.isNotEmpty()) {
+                                    val hasAudit = allAiAlerts.any { it.isAuditHighlight }
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 2.dp, end = 2.dp)
+                                            .size(15.dp)
+                                            .clip(CircleShape)
+                                            .background(if (hasAudit) ErrorRed else WarningAmber),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (allAiAlerts.size > 9) "9+" else allAiAlerts.size.toString(),
+                                            color = Color.White,
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (canViewReports) {
                             TooltipBox(
                                 positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
@@ -395,8 +486,12 @@ fun MainAppScaffold(
                             selected = currentScreen == screen,
                             alwaysShowLabel = true,
                             onClick = {
-                                screenStack = listOf(screen)
-                                currentScreen = screen
+                                if (currentScreen == screen) {
+                                    tabReselectCounter += 1
+                                } else {
+                                    screenStack = if (screen == homeTab) listOf(homeTab) else listOf(homeTab, screen)
+                                    currentScreen = screen
+                                }
                             },
                             icon = {
                                 Icon(
@@ -413,7 +508,7 @@ fun MainAppScaffold(
                                     Text(
                                         text = screen.title,
                                         maxLines = 1,
-                                        fontSize = 8.5.sp,
+                                        fontSize = 8.sp,
                                         fontWeight = FontWeight.Bold,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis
@@ -421,7 +516,7 @@ fun MainAppScaffold(
                                     Text(
                                         text = screen.urduTitle,
                                         maxLines = 1,
-                                        fontSize = 8.sp,
+                                        fontSize = 7.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis
@@ -534,6 +629,7 @@ fun MainAppScaffold(
                 AppScreen.DASHBOARD -> {
                     DashboardScreen(
                         viewModel = viewModel,
+                        tabReselectCounter = tabReselectCounter,
                         onNavigateToNewDelivery = {
                             activeCustomerForAction = null
                             navigateTo(AppScreen.NEW_DELIVERY)
@@ -557,6 +653,7 @@ fun MainAppScaffold(
                 AppScreen.DELIVERIES -> {
                     DeliveriesListScreen(
                         viewModel = viewModel,
+                        tabReselectCounter = tabReselectCounter,
                         onNewDeliveryClick = {
                             activeCustomerForAction = null
                             navigateTo(AppScreen.NEW_DELIVERY)
@@ -567,6 +664,7 @@ fun MainAppScaffold(
                 AppScreen.CUSTOMERS -> {
                     CustomerListScreen(
                         viewModel = viewModel,
+                        tabReselectCounter = tabReselectCounter,
                         onCustomerClick = { customer ->
                             activeCustomerForAction = customer
                             navigateTo(AppScreen.CUSTOMER_DETAIL)
@@ -625,6 +723,7 @@ fun MainAppScaffold(
                 AppScreen.STOCK -> {
                     InventoryScreen(
                         viewModel = viewModel,
+                        tabReselectCounter = tabReselectCounter,
                         onManageSizesClick = { navigateTo(AppScreen.BOTTLE_SIZES) }
                     )
                 }
@@ -647,7 +746,10 @@ fun MainAppScaffold(
                 }
 
                 AppScreen.EXPENSES -> {
-                    ExpensesScreen(viewModel = viewModel)
+                    ExpensesScreen(
+                        viewModel = viewModel,
+                        tabReselectCounter = tabReselectCounter
+                    )
                 }
 
                 AppScreen.REPORTS -> {
@@ -669,9 +771,45 @@ fun MainAppScaffold(
                 AppScreen.APPROVALS -> {
                     AdminApprovalsScreen(viewModel = viewModel)
                 }
+
+                AppScreen.SETTINGS -> {
+                    SettingsScreen(
+                        viewModel = viewModel,
+                        initialSubTab = settingsInitialTab,
+                        tabReselectCounter = tabReselectCounter,
+                        canManageStaff = canManageStaff,
+                        canManageBackup = canManageBackup,
+                        canViewAudit = canViewAudit,
+                        canManageSizes = canManageSizes,
+                        canAccessApprovals = canAccessApprovals,
+                        onOpenAiInsights = { showAiInsightsPanel = true },
+                        onNavigateToAuditHistory = { navigateTo(AppScreen.AUDIT_HISTORY) },
+                        onNavigateToBottleSizes = { navigateTo(AppScreen.BOTTLE_SIZES) },
+                        onNavigateToApprovals = { navigateTo(AppScreen.APPROVALS) }
+                    )
+                }
             }
             AabLogoWatermarkOverlay()
         }
         }
+    }
+
+    if (showAiInsightsPanel) {
+        AiAlertsInsightsDialog(
+            alerts = allAiAlerts,
+            settings = aiSettings,
+            onlineAiState = onlineAiState,
+            onToggleLanguage = { viewModel.toggleAiLanguage() },
+            onRunOnlineAnalysis = { viewModel.runOnlineAiAnalysis() },
+            onApplyFix = { alert -> handleAiFixAction(alert) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onOpenAiSettings = {
+                showAiInsightsPanel = false
+                settingsInitialTab = SettingsSubTab.AI
+                screenStack = listOf(homeTab, AppScreen.SETTINGS)
+                currentScreen = AppScreen.SETTINGS
+            },
+            onDismiss = { showAiInsightsPanel = false }
+        )
     }
 }

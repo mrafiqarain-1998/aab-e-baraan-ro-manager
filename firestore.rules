@@ -454,6 +454,7 @@ service cloud.firestore {
              optStr(data, 'whatsapp', 40) &&
              optStr(data, 'address', 300) &&
              optStr(data, 'area', 120) &&
+             optNum(data, 'distanceKm') &&
              optStr(data, 'notes', 500) &&
              optNum(data, 'currentBalance') &&
              optNum(data, 'emptyBottlesOwed');
@@ -952,6 +953,24 @@ service cloud.firestore {
       allow update: if isValidId(expId) && isValidMaterialOrCostingRecord(incoming()) &&
                        canUpdate1(existing(), incoming(), ['EXPENSES', ['EDIT', 'APPROVE', 'MANAGE']]);
       allow delete: if isValidId(expId) && canDelete1(existing(), ['EXPENSES', ['DELETE', 'MANAGE']]);
+    }
+
+    match /monthlyOperationalCosts/{costId} {
+      allow get, list: if canRead2(existing(), 'EXPENSES', 'REPORTS');
+      allow create: if isValidId(costId) && isValidMaterialOrCostingRecord(incoming()) &&
+                       canCreate2(incoming(), ['EXPENSES', ['ADD', 'MANAGE']], ['BOTTLE_STOCK', ['ADD', 'MANAGE']]);
+      allow update: if isValidId(costId) && isValidMaterialOrCostingRecord(incoming()) &&
+                       canUpdate2(existing(), incoming(), ['EXPENSES', ['EDIT', 'APPROVE', 'MANAGE']], ['BOTTLE_STOCK', ['ADD', 'EDIT', 'MANAGE']]);
+      allow delete: if isValidId(costId) && canDelete2(existing(), ['EXPENSES', ['DELETE', 'MANAGE']], ['BOTTLE_STOCK', ['DELETE', 'MANAGE']]);
+    }
+
+    match /plantWorkers/{workerId} {
+      allow get, list: if canRead2(existing(), 'STAFF_MANAGEMENT', 'EXPENSES');
+      allow create: if isValidId(workerId) && isValidMaterialOrCostingRecord(incoming()) &&
+                       canCreate2(incoming(), ['STAFF_MANAGEMENT', ['ADD', 'MANAGE']], ['EXPENSES', ['ADD', 'MANAGE']]);
+      allow update: if isValidId(workerId) && isValidMaterialOrCostingRecord(incoming()) &&
+                       canUpdate2(existing(), incoming(), ['STAFF_MANAGEMENT', ['EDIT', 'MANAGE']], ['EXPENSES', ['EDIT', 'MANAGE']]);
+      allow delete: if isValidId(workerId) && canDelete2(existing(), ['STAFF_MANAGEMENT', ['DELETE', 'MANAGE']], ['EXPENSES', ['DELETE', 'MANAGE']]);
     }
 
     match /cashClosings/{closingId} {

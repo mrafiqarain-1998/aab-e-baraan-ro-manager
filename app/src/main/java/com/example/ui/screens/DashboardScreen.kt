@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,6 +34,7 @@ import com.example.model.PermissionAction
 import com.example.model.SyncQueueStatus
 import com.example.model.UserRole
 import com.example.model.aggregateDeliveredBottlesBySize
+import com.example.ui.components.EditedItemBadge
 import com.example.ui.components.FromToDateRangeDialog
 import com.example.ui.components.MetricStatCard
 import com.example.ui.components.NewItemBadge
@@ -63,8 +65,15 @@ fun DashboardScreen(
     onNavigateToUserManagement: () -> Unit,
     onNavigateToReports: () -> Unit,
     onNavigateToBackupRestore: () -> Unit = {},
-    onNavigateToApprovals: () -> Unit = {}
+    onNavigateToApprovals: () -> Unit = {},
+    tabReselectCounter: Int = 0
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(tabReselectCounter) {
+        if (tabReselectCounter > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
     val user by viewModel.currentUser.collectAsState()
     val stats by viewModel.dashboardStats.collectAsState()
     val deliveries by viewModel.deliveries.collectAsState()
@@ -208,6 +217,7 @@ fun DashboardScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(WaterSkySurface),
@@ -828,10 +838,20 @@ fun DashboardScreen(
                     seenKeys = seenRecordKeys,
                     user = user
                 )
+                val isDeliveryEdited = viewModel.isRecordEditedUnseenForCurrentUser(
+                    type = "delivery",
+                    recordId = delivery.id,
+                    lastEditedAt = delivery.lastEditedAt,
+                    lastEditedByUid = delivery.lastEditedByUid,
+                    lastEditedByName = delivery.lastEditedBy,
+                    seenKeys = seenRecordKeys,
+                    user = user
+                )
                 DeliveryItemCard(
                     delivery = delivery,
                     isNew = isDeliveryNew,
-                    onClick = { viewModel.markRecordSeen("delivery", delivery.id) }
+                    isEdited = isDeliveryEdited,
+                    onClick = { viewModel.markRecordSeen("delivery", delivery.id, delivery.lastEditedAt) }
                 )
             }
         }
@@ -1257,6 +1277,7 @@ fun BottleStatBadge(label: String, value: String, color: Color, modifier: Modifi
 fun DeliveryItemCard(
     delivery: Delivery,
     isNew: Boolean = false,
+    isEdited: Boolean = false,
     onClick: () -> Unit = {}
 ) {
     Card(
@@ -1298,7 +1319,7 @@ fun DeliveryItemCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
                             text = delivery.customerName,
@@ -1311,6 +1332,9 @@ fun DeliveryItemCard(
                         )
                         if (isNew) {
                             NewItemBadge(onClick = onClick)
+                        }
+                        if (isEdited) {
+                            EditedItemBadge(onClick = onClick)
                         }
                     }
                     Text(
