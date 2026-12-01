@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -11,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -42,6 +46,7 @@ import com.example.ui.components.CompactFormTextField
 import com.example.ui.components.EditMetadataBadge
 import com.example.ui.components.EditableDateField
 import com.example.ui.components.EditedItemBadge
+import com.example.ui.components.ExpenseFilterDialog
 import com.example.ui.components.FromToDateRangeDialog
 import com.example.ui.components.InlineAiRowIndicators
 import com.example.ui.components.MobileFormDialog
@@ -193,11 +198,24 @@ fun ExpensesScreen(
         sdfDisplay.format(c.time)
     }
 
-    // Type Filter: null (All), OPEX, or CAPEX
-    var selectedTypeFilter by remember { mutableStateOf<ExpenseType?>(null) }
-    var selectedCategoryFilter by remember { mutableStateOf<String?>(null) }
-    var selectedStatusFilter by remember { mutableStateOf(ExpenseStatusFilter.ALL) }
-    var selectedPaymentSourceFilter by remember { mutableStateOf<PaymentSource?>(null) }
+    // Multi-Select Filters & Inline Search
+    var selectedTypes by remember { mutableStateOf<Set<ExpenseType>>(emptySet()) }
+    var selectedCategoryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedStatuses by remember { mutableStateOf<Set<ExpenseStatusFilter>>(emptySet()) }
+    var selectedPaymentSources by remember { mutableStateOf<Set<PaymentSource>>(emptySet()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var isSearchOpen by remember { mutableStateOf(false) }
+    var showFilterDialog by remember { mutableStateOf(false) }
+
+    val allCombinedCategories = remember(categories) {
+        (STANDARD_EXPENSE_CATEGORIES + categories).distinctBy { it.name.trim().lowercase() }
+    }
+    val categoryNameById = remember(allCombinedCategories) {
+        allCombinedCategories.associate { it.id to it.name }
+    }
+    val activeFiltersCount = selectedTypes.size + selectedCategoryIds.size +
+        selectedStatuses.size + selectedPaymentSources.size
+    val hasActiveExtraFilter = activeFiltersCount > 0
 
     val periodExpenses = remember(expenses, selectedPeriod, customStartDate, customEndDate) {
         expenses.filter { exp ->
@@ -212,23 +230,49 @@ fun ExpensesScreen(
         }
     }
 
-    val filteredExpenses = periodExpenses.filter { exp ->
-        val matchesType = selectedTypeFilter == null || exp.expenseType == selectedTypeFilter
-        val matchesCategory = selectedCategoryFilter == null || exp.categoryId == selectedCategoryFilter
-        val matchesSource = selectedPaymentSourceFilter == null || exp.paymentSource == selectedPaymentSourceFilter
-        val matchesStatus = when (selectedStatusFilter) {
-            ExpenseStatusFilter.ALL -> true
-            ExpenseStatusFilter.VERIFIED -> exp.isAcknowledged
-            ExpenseStatusFilter.PENDING -> !exp.isAcknowledged
-        }
-        matchesType && matchesCategory && matchesSource && matchesStatus
-    }.sortedWith(compareByDescending<Expense> { it.date }.thenByDescending { it.createdAt }.thenByDescending { it.id })
+    val filteredExpenses = remember(
+        periodExpenses,
+        selectedTypes,
+        selectedCategoryIds,
+        selectedStatuses,
+        selectedPaymentSources,
+        searchQuery
+    ) {
+        val q = searchQuery.trim().lowercase()
+        periodExpenses.filter { exp ->
+            val matchesType = selectedTypes.isEmpty() || exp.expenseType in selectedTypes
+            val matchesCategory = selectedCategoryIds.isEmpty() || exp.categoryId in selectedCategoryIds
+            val matchesSource = selectedPaymentSources.isEmpty() || exp.paymentSource in selectedPaymentSources
+            val matchesStatus = if (selectedStatuses.isEmpty()) {
+                true
+            } else {
+                val expStatus = if (exp.isAcknowledged) ExpenseStatusFilter.VERIFIED else ExpenseStatusFilter.PENDING
+                expStatus in selectedStatuses
+            }
+            val matchesSearch = q.isEmpty() ||
+                exp.description.lowercase().contains(q) ||
+                exp.categoryName.lowercase().contains(q) ||
+                exp.voucherNumber.lowercase().contains(q) ||
+                exp.payee.lowercase().contains(q) ||
+                exp.notes.lowercase().contains(q)
+            matchesType && matchesCategory && matchesSource && matchesStatus && matchesSearch
+        }.sortedWith(compareByDescending<Expense> { it.date }.thenByDescending { it.createdAt }.thenByDescending { it.id })
+    }
 
-    val totalExpenses = filteredExpenses.sumOf { it.amount }
-    val totalOpex = filteredExpenses.filter { it.expenseType == ExpenseType.OPEX }.sumOf { it.amount }
-    val totalCapex = filteredExpenses.filter { it.expenseType == ExpenseType.CAPEX }.sumOf { it.amount }
-    val totalFromSale = periodExpenses.filter { it.paymentSource == PaymentSource.PAY_FROM_SALE }.sumOf { it.amount }
-    val totalFromInvestment = periodExpenses.filter { it.paymentSource == PaymentSource.PAY_FROM_INVESTMENT }.sumOf { it.amount }
+    val totalExpenses = remember(filteredExpenses) { filteredExpenses.sumOf { it.amount } }
+    val totalOpex = remember(filteredExpenses) {
+        filteredExpenses.filter { it.expenseType == ExpenseType.OPEX }.sumOf { it.amount }
+    }
+    val totalCapex = remember(filteredExpenses) {
+        filteredExpenses.filter { it.expenseType == ExpenseType.CAPEX }.sumOf { it.amount }
+    }
+    val activePeriodTitle = remember(selectedPeriod, customStartDate, customEndDate) {
+        if (selectedPeriod == ExpensePeriod.CUSTOM) {
+            if (customStartDate == customEndDate) customStartDate else "$customStartDate → $customEndDate"
+        } else {
+            selectedPeriod.label
+        }
+    }
 
     val canAddExpense = viewModel.hasPermission(AppModule.EXPENSES, PermissionAction.ADD)
     val canEditExpense = viewModel.hasPermission(AppModule.EXPENSES, PermissionAction.EDIT)
@@ -262,157 +306,32 @@ fun ExpensesScreen(
             .fillMaxSize()
             .background(WaterSkySurface)
     ) {
-        // Compact Header + Period Tabs + Compact Number Board
-        Surface(
-            color = Color.White,
-            shadowElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
+        // Unified Delivery-Style Layout: Top Date Tabs -> Navy Summary Number Board -> Action Row -> Expense List
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                val dateSubtitle = when (selectedPeriod) {
-                    ExpensePeriod.ALL -> "All History"
-                    ExpensePeriod.TODAY -> todayDisplay
-                    ExpensePeriod.YESTERDAY -> yesterdayDisplay
-                    ExpensePeriod.LAST_7_DAYS -> "$weekStartDisplay — $todayDisplay"
-                    ExpensePeriod.THIS_MONTH -> "$monthStartDisplay — $todayDisplay"
-                    ExpensePeriod.CUSTOM -> if (customStartDate == customEndDate) customStartDate else "$customStartDate — $customEndDate"
-                }
-
-                var showFilterDialog by remember { mutableStateOf(false) }
-                val activeFiltersCount = (if (selectedTypeFilter != null) 1 else 0) +
-                    (if (selectedCategoryFilter != null) 1 else 0) +
-                    (if (selectedStatusFilter != ExpenseStatusFilter.ALL) 1 else 0) +
-                    (if (selectedPaymentSourceFilter != null) 1 else 0)
-
-                // Title & Action Row: [Plant Expenses]  [Filter]  [Categories]  [+ Add]
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Plant Expenses",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = WaterNavyDark,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = dateSubtitle,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = WaterAqua,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    // Filter Button placed cleanly between Plant Expenses and Categories
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (activeFiltersCount > 0) WaterSkyButton else WaterSkyLight,
-                        modifier = Modifier
-                            .height(30.dp)
-                            .clickable { showFilterDialog = true }
-                            .testTag("expense_filter_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FilterList,
-                                contentDescription = "Filter Expenses",
-                                tint = if (activeFiltersCount > 0) WaterSkyButtonContent else WaterNavyDark,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = if (activeFiltersCount > 0) "Filter ($activeFiltersCount)" else "Filter",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (activeFiltersCount > 0) WaterSkyButtonContent else WaterNavyDark,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    if (!isViewOnly) {
-                        if (canAddNewItems) {
-                            OutlinedButton(
-                                onClick = { showNewCategoryDialog = true },
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
-                                modifier = Modifier.height(30.dp)
-                            ) {
-                                Icon(Icons.Default.Category, contentDescription = "Manage Categories", modifier = Modifier.size(12.dp))
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text(
-                                    text = "Categories",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-
-                        Button(
-                            onClick = { showAddDialog = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = Color.White),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .height(30.dp)
-                                .testTag("add_expense_button")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(13.dp))
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text(
-                                text = "Add",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Single-Line Scrollable Period Tabs including Custom Date
+            // 1. TOP SINGLE-LINE DATE FILTER TABS (Matching Delivery Tab)
+            item(key = "expense_period_tabs_item") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(Color.White, RoundedCornerShape(10.dp))
                         .horizontalScroll(rememberScrollState())
+                        .padding(4.dp)
                         .testTag("expense_period_tabs"),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val tabConfigs = listOf(
-                        ExpensePeriod.TODAY to "Today",
-                        ExpensePeriod.YESTERDAY to "Yesterday",
-                        ExpensePeriod.LAST_7_DAYS to "Last 7 Days",
-                        ExpensePeriod.THIS_MONTH to "This Month",
-                        ExpensePeriod.CUSTOM to if (selectedPeriod == ExpensePeriod.CUSTOM) {
-                            if (customStartDate == customEndDate) customStartDate else "$customStartDate..$customEndDate"
-                        } else "Custom Date",
-                        ExpensePeriod.ALL to "All Expense"
-                    )
-
-                    tabConfigs.forEach { (period, label) ->
+                    ExpensePeriod.entries.forEach { period ->
                         val isSelected = selectedPeriod == period
                         Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = if (isSelected) WaterSkyButton else WaterSkyLight.copy(alpha = 0.75f),
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) WaterNavyPrimary else Color.Transparent,
                             modifier = Modifier
-                                .height(30.dp)
+                                .height(32.dp)
                                 .clickable {
                                     if (period == ExpensePeriod.CUSTOM) {
                                         showCustomDateDialog = true
@@ -429,389 +348,314 @@ fun ExpensesScreen(
                                     .padding(horizontal = 10.dp)
                             ) {
                                 Text(
-                                    text = label,
-                                    fontSize = 9.sp,
+                                    text = if (period == ExpensePeriod.CUSTOM && isSelected) {
+                                        if (customStartDate == customEndDate) customStartDate else "$customStartDate..$customEndDate"
+                                    } else {
+                                        period.label
+                                    },
+                                    color = if (isSelected) Color.White else WaterNavyDark,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. NAVY SUMMARY NUMBER BOARD (Total Expense, OPEX, CAPEX — Matching Delivery Summary Card)
+            item(key = "expense_summary_board") {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = WaterNavyPrimary),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("expense_summary_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ReceiptLong,
+                                    contentDescription = null,
+                                    tint = WaterCyanBright,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "$activePeriodTitle Summary",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isSelected) WaterSkyButtonContent else WaterNavyDark,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.White.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "${filteredExpenses.size} Vouchers",
+                                    color = WaterMint,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // Number Board Boxes: Total Expense | OPEX | CAPEX
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("expense_number_boards"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ExpenseSummaryBoardTile(
+                                label = "Total Expense",
+                                value = "Rs. ${totalExpenses.toInt()}",
+                                accentColor = WaterCyanBright,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ExpenseSummaryBoardTile(
+                                label = "OPEX",
+                                value = "Rs. ${totalOpex.toInt()}",
+                                accentColor = WaterMint,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ExpenseSummaryBoardTile(
+                                label = "CAPEX",
+                                value = "Rs. ${totalCapex.toInt()}",
+                                accentColor = WarningAmber,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3. ACTION ROW: [+ Add New Expense] [Filter 40dp] [Search 40dp] [Categories 40dp]
+            item(key = "expense_action_row") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (!isViewOnly) {
+                            Button(
+                                onClick = { showAddDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = WaterAqua,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .testTag("add_expense_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AddCard,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "+ Add New Expense",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
-                    }
-                }
 
-                Spacer(modifier = Modifier.height(7.dp))
-
-                // Compact Number Board: Total, OPEX, CAPEX
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = WaterNavyPrimary.copy(alpha = 0.08f),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                        // Compact Filter Button (40.dp — same size as Delivery tab)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (hasActiveExtraFilter) WaterNavyPrimary else Color.White,
+                            shadowElevation = 1.dp,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable { showFilterDialog = true }
+                                .testTag("expense_filter_button")
                         ) {
-                            Text(
-                                text = "Rs. ${totalExpenses.toInt()}",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = WaterNavyPrimary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = "Total Expense",
-                                fontSize = 8.5.sp,
-                                color = TextSecondaryDark,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = WaterAqua.copy(alpha = 0.12f),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "Rs. ${totalOpex.toInt()}",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = WaterNavyDark,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = "OPEX",
-                                fontSize = 8.5.sp,
-                                color = WaterNavyDark,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFFF3E5F5),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "Rs. ${totalCapex.toInt()}",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color(0xFF6A1B9A),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = "CAPEX",
-                                fontSize = 8.5.sp,
-                                color = Color(0xFF6A1B9A),
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-
-                if (activeFiltersCount > 0) {
-                    Spacer(modifier = Modifier.height(5.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${filteredExpenses.size} Vouchers (Filtered)",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextSecondaryDark,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = "Reset Filters",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = ErrorRed,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.clickable {
-                                selectedTypeFilter = null
-                                selectedCategoryFilter = null
-                                selectedStatusFilter = ExpenseStatusFilter.ALL
-                                selectedPaymentSourceFilter = null
-                            }
-                        )
-                    }
-                }
-
-                // Filter Dialog
-                if (showFilterDialog) {
-                    var tempType by remember(showFilterDialog) { mutableStateOf(selectedTypeFilter) }
-                    var tempCategory by remember(showFilterDialog) { mutableStateOf(selectedCategoryFilter) }
-                    var tempStatus by remember(showFilterDialog) { mutableStateOf(selectedStatusFilter) }
-                    var tempSource by remember(showFilterDialog) { mutableStateOf(selectedPaymentSourceFilter) }
-
-                    val filterCategories = remember(categories, tempType) {
-                        val combined = (STANDARD_EXPENSE_CATEGORIES + categories)
-                            .distinctBy { it.name.trim().lowercase() }
-                        combined.filter { cat -> tempType == null || cat.type == tempType }
-                    }
-
-                    AlertDialog(
-                        onDismissRequest = { showFilterDialog = false },
-                        containerColor = Color.White,
-                        titleContentColor = WaterNavyDark,
-                        textContentColor = TextPrimaryDark,
-                        modifier = Modifier.fillMaxWidth(0.94f),
-                        title = {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Filter Expenses",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = WaterNavyDark
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.FilterList,
+                                    contentDescription = "Filter Expenses",
+                                    tint = if (hasActiveExtraFilter) Color.White else WaterNavyPrimary,
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                TextButton(
-                                    onClick = {
-                                        tempType = null
-                                        tempCategory = null
-                                        tempStatus = ExpenseStatusFilter.ALL
-                                        tempSource = null
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text("Clear All", fontSize = 10.sp, color = ErrorRed, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                                }
-                            }
-                        },
-                        text = {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("Expense Type:", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                if (activeFiltersCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 4.dp, end = 4.dp)
+                                            .size(14.dp)
+                                            .background(WarningAmber, CircleShape),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        listOf(
-                                            Triple(null, "All (${periodExpenses.size})", periodExpenses.size),
-                                            Triple(ExpenseType.OPEX, "OPEX (${periodExpenses.count { it.expenseType == ExpenseType.OPEX }})", 0),
-                                            Triple(ExpenseType.CAPEX, "CAPEX (${periodExpenses.count { it.expenseType == ExpenseType.CAPEX }})", 0)
-                                        ).forEach { (t, label, _) ->
-                                            val isSel = (tempType == t)
-                                            Surface(
-                                                shape = RoundedCornerShape(7.dp),
-                                                color = if (isSel) WaterNavyPrimary else WaterSkyLight.copy(alpha = 0.65f),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(30.dp)
-                                                    .clickable { tempType = t }
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Text(
-                                                        text = label,
-                                                        fontSize = 9.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (isSel) Color.White else WaterNavyDark,
-                                                        maxLines = 1,
-                                                        softWrap = false
-                                                    )
-                                                }
-                                            }
-                                        }
+                                        Text(
+                                            text = "$activeFiltersCount",
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = WaterNavyDark,
+                                            lineHeight = 8.sp
+                                        )
                                     }
                                 }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("Category:", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        item {
-                                            val isAllCatSel = (tempCategory == null)
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = if (isAllCatSel) WaterNavyPrimary else WaterSkyLight.copy(alpha = 0.6f),
-                                                modifier = Modifier
-                                                    .height(28.dp)
-                                                    .clickable { tempCategory = null }
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                                                    Text(
-                                                        text = "All",
-                                                        fontSize = 9.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (isAllCatSel) Color.White else WaterNavyDark,
-                                                        maxLines = 1,
-                                                        softWrap = false
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        items(filterCategories) { cat ->
-                                            val isCatSel = (tempCategory == cat.id)
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = if (isCatSel) WaterNavyPrimary else WaterSkyLight.copy(alpha = 0.6f),
-                                                modifier = Modifier
-                                                    .height(28.dp)
-                                                    .clickable {
-                                                        tempCategory = if (isCatSel) null else cat.id
-                                                    }
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                                                    Text(
-                                                        text = cat.name,
-                                                        fontSize = 9.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (isCatSel) Color.White else WaterNavyDark,
-                                                        maxLines = 1,
-                                                        softWrap = false
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("Verification Status:", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        val verifiedCount = periodExpenses.count { it.isAcknowledged }
-                                        val unverifiedCount = periodExpenses.count { !it.isAcknowledged }
-                                        listOf(
-                                            Pair(ExpenseStatusFilter.ALL, "All"),
-                                            Pair(ExpenseStatusFilter.VERIFIED, "Verified ($verifiedCount)"),
-                                            Pair(ExpenseStatusFilter.PENDING, "Pending ($unverifiedCount)")
-                                        ).forEach { (st, label) ->
-                                            val isStSel = (tempStatus == st)
-                                            val activeCol = when (st) {
-                                                ExpenseStatusFilter.ALL -> WaterNavyPrimary
-                                                ExpenseStatusFilter.VERIFIED -> SuccessGreen
-                                                ExpenseStatusFilter.PENDING -> WarningOrange
-                                            }
-                                            Surface(
-                                                shape = RoundedCornerShape(7.dp),
-                                                color = if (isStSel) activeCol else WaterSkyLight.copy(alpha = 0.65f),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(30.dp)
-                                                    .clickable { tempStatus = st }
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Text(
-                                                        text = label,
-                                                        fontSize = 9.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (isStSel) Color.White else WaterNavyDark,
-                                                        maxLines = 1,
-                                                        softWrap = false
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("Payment Source:", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        listOf(
-                                            Pair(null, "All (${periodExpenses.size})"),
-                                            Pair(PaymentSource.PAY_FROM_SALE, "From Sale"),
-                                            Pair(PaymentSource.PAY_FROM_INVESTMENT, "Investment")
-                                        ).forEach { (src, label) ->
-                                            val isSrcSel = (tempSource == src)
-                                            Surface(
-                                                shape = RoundedCornerShape(7.dp),
-                                                color = if (isSrcSel) WaterNavyPrimary else WaterSkyLight.copy(alpha = 0.65f),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(30.dp)
-                                                    .clickable { tempSource = src }
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Text(
-                                                        text = label,
-                                                        fontSize = 9.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (isSrcSel) Color.White else WaterNavyDark,
-                                                        maxLines = 1,
-                                                        softWrap = false
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        confirmButton = {
-                            Button(
-                                onClick = {
-                                    selectedTypeFilter = tempType
-                                    selectedCategoryFilter = tempCategory
-                                    selectedStatusFilter = tempStatus
-                                    selectedPaymentSourceFilter = tempSource
-                                    showFilterDialog = false
-                                },
-                                colors = waterPrimaryButtonColors()
-                            ) {
-                                Text("Apply", fontWeight = FontWeight.Bold, fontSize = 10.5.sp)
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showFilterDialog = false }) {
-                                Text("Cancel", fontSize = 10.5.sp, color = TextSecondaryDark)
                             }
                         }
-                    )
+
+                        // Compact Search Button (40.dp — same size as Delivery tab)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSearchOpen || searchQuery.isNotEmpty()) WaterNavyPrimary else Color.White,
+                            shadowElevation = 1.dp,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable {
+                                    isSearchOpen = !isSearchOpen
+                                    if (!isSearchOpen) searchQuery = ""
+                                }
+                                .testTag("expense_search_toggle_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSearchOpen || searchQuery.isNotEmpty()) Icons.Default.SearchOff else Icons.Default.Search,
+                                    contentDescription = "Search Expenses",
+                                    tint = if (isSearchOpen || searchQuery.isNotEmpty()) Color.White else WaterNavyPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        // Compact Iconic Expense Categories Button (40.dp — right next to Search)
+                        if (!isViewOnly && canAddNewItems) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White,
+                                shadowElevation = 1.dp,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clickable { showNewCategoryDialog = true }
+                                    .testTag("expense_categories_icon_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Category,
+                                        contentDescription = "Expense Categories",
+                                        tint = WaterNavyPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Filter Chips Strip
+                    AnimatedVisibility(
+                        visible = hasActiveExtraFilter,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            selectedTypes.forEach { t ->
+                                ActiveFilterPillChip(
+                                    label = t.name,
+                                    onRemove = { selectedTypes = selectedTypes - t }
+                                )
+                            }
+                            selectedCategoryIds.forEach { catId ->
+                                ActiveFilterPillChip(
+                                    label = categoryNameById[catId] ?: "Category",
+                                    onRemove = { selectedCategoryIds = selectedCategoryIds - catId }
+                                )
+                            }
+                            selectedStatuses.forEach { st ->
+                                ActiveFilterPillChip(
+                                    label = st.label,
+                                    onRemove = { selectedStatuses = selectedStatuses - st }
+                                )
+                            }
+                            selectedPaymentSources.forEach { src ->
+                                ActiveFilterPillChip(
+                                    label = if (src == PaymentSource.PAY_FROM_SALE) "From Sale" else "Investment",
+                                    onRemove = { selectedPaymentSources = selectedPaymentSources - src }
+                                )
+                            }
+                            Text(
+                                text = "Reset",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = ErrorRed,
+                                modifier = Modifier
+                                    .clickable {
+                                        selectedTypes = emptySet()
+                                        selectedCategoryIds = emptySet()
+                                        selectedStatuses = emptySet()
+                                        selectedPaymentSources = emptySet()
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    // Expandable Search Field
+                    AnimatedVisibility(
+                        visible = isSearchOpen || searchQuery.isNotEmpty(),
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        CompactFormTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = "Search expense, category, voucher #...",
+                            height = 38.dp,
+                            trailingIcon = if (searchQuery.isNotEmpty()) {
+                                {
+                                    IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Default.Clear, contentDescription = "Clear", tint = TextSecondaryDark, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            } else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("expense_search_input")
+                        )
+                    }
                 }
             }
-        }
-
-        // Expense Items List (Compact high-density list-wise view with Swipe + Long-Press + Multi-Select)
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
             if (isSelectionMode) {
                 item(key = "expense_multiselect_bar") {
                     val approvableCount = remember(selectedExpenseIds, filteredExpenses) {
@@ -1396,6 +1240,24 @@ fun ExpensesScreen(
                 viewModel.updateExpense(updated)
                 expenseToEdit = null
             }
+        )
+    }
+
+    if (showFilterDialog) {
+        ExpenseFilterDialog(
+            categories = allCombinedCategories,
+            initialTypes = selectedTypes,
+            initialCategoryIds = selectedCategoryIds,
+            initialStatuses = selectedStatuses,
+            initialPaymentSources = selectedPaymentSources,
+            onApply = { types, catIds, statuses, sources ->
+                selectedTypes = types
+                selectedCategoryIds = catIds
+                selectedStatuses = statuses
+                selectedPaymentSources = sources
+                showFilterDialog = false
+            },
+            onDismiss = { showFilterDialog = false }
         )
     }
 
@@ -2060,4 +1922,80 @@ private fun ExpenseDetailRow(label: String, value: String) {
 
 // AddExpenseDialog, EditExpenseDialog, and ManageExpenseCategoriesDialog
 // are modularized in ExpenseFormDialogs.kt (same package com.example.ui.screens).
+
+@Composable
+private fun ExpenseSummaryBoardTile(
+    label: String,
+    value: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color.White.copy(alpha = 0.13f),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = value,
+                color = accentColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = label,
+                color = WaterSkyLight.copy(alpha = 0.9f),
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveFilterPillChip(
+    label: String,
+    onRemove: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = WaterNavyPrimary.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.28f))
+    ) {
+        Row(
+            modifier = Modifier
+                .clickable(onClick = onRemove)
+                .padding(horizontal = 7.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = WaterNavyDark,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Remove $label",
+                tint = WaterNavyPrimary,
+                modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+}
 

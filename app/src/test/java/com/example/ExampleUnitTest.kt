@@ -220,10 +220,11 @@ class ExampleUnitTest {
     assertEquals(1200.0, unpaidAndDueSummary.totalCreditDue, 0.01)
 
     // Customer + Unpaid + Due combined (Ali Traders)
+    val aliKey = com.example.util.DeliveryFilterLogic.customerKey("c_ali", "Ali Traders")
+    val bilalKey = com.example.util.DeliveryFilterLogic.customerKey("c_bilal", "Bilal Homes")
     val aliCredit = com.example.util.DeliveryFilterLogic.filterDeliveries(
       periodDeliveries = all,
-      selectedCustomerId = "c_ali",
-      selectedCustomerName = "Ali Traders",
+      selectedCustomerKeys = setOf(aliKey),
       selectedPaymentFilters = com.example.util.DeliveryFilterLogic.UNPAID_AND_DUE_SET
     )
     assertEquals(listOf("d2"), aliCredit.map { it.id })
@@ -231,6 +232,21 @@ class ExampleUnitTest {
     assertEquals(1, aliSummary.orderCount)
     assertEquals(600.0, aliSummary.totalAmount, 0.01)
     assertEquals(600.0, aliSummary.totalCreditDue, 0.01)
+
+    // Multiple customers selected simultaneously (Ali + Bilal)
+    val multiCustomerPaidAndPartial = com.example.util.DeliveryFilterLogic.filterDeliveries(
+      periodDeliveries = all,
+      selectedCustomerKeys = setOf(aliKey, bilalKey),
+      selectedPaymentFilters = setOf(
+        com.example.util.DeliveryPaymentFilter.PAID,
+        com.example.util.DeliveryPaymentFilter.PARTIAL_DUE
+      )
+    )
+    assertEquals(listOf("d1", "d3"), multiCustomerPaidAndPartial.map { it.id })
+    val multiSummary = com.example.util.DeliveryFilterLogic.computeSummary(multiCustomerPaidAndPartial)
+    assertEquals(2, multiSummary.orderCount)
+    assertEquals(2200.0, multiSummary.totalAmount, 0.01)
+    assertEquals(600.0, multiSummary.totalCreditDue, 0.01)
   }
 }
 

@@ -202,8 +202,6 @@ fun MainAppScaffold(
     val gestureSettings by viewModel.gestureSettings.collectAsState()
     val allAiAlerts by viewModel.allAiAlerts.collectAsState()
     val onlineAiState by viewModel.onlineAiState.collectAsState()
-    val aiChatMessages by viewModel.aiChatMessages.collectAsState()
-    val isAiChatStreaming by viewModel.isAiChatStreaming.collectAsState()
     val customers by viewModel.customers.collectAsState()
     val isAdmin = currentUser.isSuperAdmin || currentUser.role == com.example.model.UserRole.ADMIN
 
@@ -254,9 +252,7 @@ fun MainAppScaffold(
     var activeCustomerForAction by remember { mutableStateOf<Customer?>(null) }
     var tabReselectCounter by remember { mutableStateOf(0) }
     var showAiInsightsPanel by remember { mutableStateOf(false) }
-    var settingsInitialTab by remember(isAdmin) {
-        mutableStateOf(if (isAdmin) SettingsSubTab.AI else SettingsSubTab.GENERAL)
-    }
+    var settingsInitialTab by remember { mutableStateOf<SettingsSubTab?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -547,8 +543,14 @@ fun MainAppScaffold(
                             alwaysShowLabel = true,
                             onClick = {
                                 if (currentScreen == screen) {
+                                    if (screen == AppScreen.SETTINGS) {
+                                        settingsInitialTab = null
+                                    }
                                     tabReselectCounter += 1
                                 } else {
+                                    if (screen == AppScreen.SETTINGS) {
+                                        settingsInitialTab = null
+                                    }
                                     screenStack = if (screen == homeTab) listOf(homeTab) else listOf(homeTab, screen)
                                     currentScreen = screen
                                 }
@@ -860,13 +862,8 @@ fun MainAppScaffold(
             settings = aiSettings,
             onlineAiState = onlineAiState,
             isAdmin = isAdmin,
-            chatMessages = aiChatMessages,
-            isChatStreaming = isAiChatStreaming,
-            spellCheckEnabled = gestureSettings.spellCheckEnabled,
             onToggleLanguage = { viewModel.toggleAiLanguage() },
             onRunOnlineAnalysis = { viewModel.runOnlineAiAnalysis() },
-            onSendChatMessage = { q -> viewModel.sendAiChatMessage(q) },
-            onClearChat = { viewModel.clearAiChat() },
             onApplyFix = { alert -> handleAiFixAction(alert) },
             onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert, com.example.model.AiExceptionScope.ONE_TIME) },
             onMarkAsLearnedScoped = { alert, scope -> viewModel.ignoreAiAlertException(alert, scope) },

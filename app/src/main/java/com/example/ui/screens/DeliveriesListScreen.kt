@@ -160,14 +160,14 @@ fun DeliveriesListScreen(
     var customEndDate by remember { mutableStateOf(todayStr) }
     var showCustomDateDialog by remember { mutableStateOf(false) }
 
-    // Customer + Payment Status (Paid / Unpaid / Due / Unpaid+Due) Filter state
-    var selectedCustomerId by remember { mutableStateOf<String?>(null) }
-    var selectedCustomerName by remember { mutableStateOf<String?>(null) }
+    // Customer (multi-select) + Payment Status (Paid / Unpaid / Partially Paid) Filter state
+    var selectedCustomerKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedCustomerLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var selectedPaymentFilters by remember { mutableStateOf<Set<DeliveryPaymentFilter>>(emptySet()) }
     var showDeliveryFilterDialog by remember { mutableStateOf(false) }
 
-    val hasCustomerFilter = !selectedCustomerId.isNullOrBlank() || !selectedCustomerName.isNullOrBlank()
-    val activeExtraFilterCount = (if (hasCustomerFilter) 1 else 0) + (if (selectedPaymentFilters.isNotEmpty()) 1 else 0)
+    val hasCustomerFilter = selectedCustomerKeys.isNotEmpty()
+    val activeExtraFilterCount = selectedCustomerKeys.size + selectedPaymentFilters.size
     val hasExtraFilter = activeExtraFilterCount > 0
 
     val (filterStart, filterEnd) = remember(selectedFilter, todayStr, yesterdayStr, last7StartStr, last30StartStr, customStartDate, customEndDate) {
@@ -199,18 +199,16 @@ fun DeliveriesListScreen(
         base.sortedWith(compareByDescending<Delivery> { it.date }.thenByDescending { it.createdAt }.thenByDescending { it.id })
     }
 
-    // Fully filtered deliveries (Date + Customer + Paid/Unpaid/Due + Search) — drives BOTH Summary Dashboard and List
+    // Fully filtered deliveries (Date + Multi-Customer + Paid/Unpaid/Partially Paid + Search) — drives BOTH Summary Dashboard and List
     val filteredDeliveries = remember(
         periodDeliveries,
-        selectedCustomerId,
-        selectedCustomerName,
+        selectedCustomerKeys,
         selectedPaymentFilters,
         searchQuery
     ) {
         DeliveryFilterLogic.filterDeliveries(
             periodDeliveries = periodDeliveries,
-            selectedCustomerId = selectedCustomerId,
-            selectedCustomerName = selectedCustomerName,
+            selectedCustomerKeys = selectedCustomerKeys,
             selectedPaymentFilters = selectedPaymentFilters,
             searchQuery = searchQuery
         )
@@ -325,7 +323,15 @@ fun DeliveriesListScreen(
                             }
                             if (hasExtraFilter) {
                                 val filterSummaryParts = buildList {
-                                    if (!selectedCustomerName.isNullOrBlank()) add(selectedCustomerName!!)
+                                    if (selectedCustomerKeys.isNotEmpty()) {
+                                        val names = selectedCustomerKeys.mapNotNull { selectedCustomerLabels[it] }
+                                        val label = when {
+                                            names.isEmpty() -> "${selectedCustomerKeys.size} Customers"
+                                            names.size <= 2 -> names.joinToString(", ")
+                                            else -> "${names.take(2).joinToString(", ")} +${names.size - 2}"
+                                        }
+                                        add(label)
+                                    }
                                     if (selectedPaymentFilters.isNotEmpty()) {
                                         add(DeliveryFilterLogic.formatActivePaymentFilterLabel(selectedPaymentFilters))
                                     }
@@ -560,17 +566,18 @@ fun DeliveriesListScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (hasCustomerFilter) {
+                        selectedCustomerKeys.forEach { custKey ->
+                            val custLabel = selectedCustomerLabels[custKey] ?: "Customer"
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = WaterNavyPrimary.copy(alpha = 0.1f),
                                 border = BorderStroke(0.8.dp, WaterNavyPrimary.copy(alpha = 0.35f)),
                                 modifier = Modifier
                                     .clickable {
-                                        selectedCustomerId = null
-                                        selectedCustomerName = null
+                                        selectedCustomerKeys = selectedCustomerKeys - custKey
+                                        selectedCustomerLabels = selectedCustomerLabels - custKey
                                     }
-                                    .testTag("active_filter_chip_customer")
+                                    .testTag("active_filter_chip_customer_$custKey")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -584,7 +591,7 @@ fun DeliveriesListScreen(
                                         modifier = Modifier.size(12.dp)
                                     )
                                     Text(
-                                        text = selectedCustomerName ?: "Customer",
+                                        text = custLabel,
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = WaterNavyPrimary,
@@ -640,8 +647,8 @@ fun DeliveriesListScreen(
                             color = ErrorRed,
                             modifier = Modifier
                                 .clickable {
-                                    selectedCustomerId = null
-                                    selectedCustomerName = null
+                                    selectedCustomerKeys = emptySet()
+                                    selectedCustomerLabels = emptyMap()
                                     selectedPaymentFilters = emptySet()
                                 }
                                 .padding(horizontal = 4.dp, vertical = 4.dp)
@@ -1673,12 +1680,11 @@ fun DeliveriesListScreen(
         DeliveryFilterDialog(
             periodDeliveries = periodDeliveries,
             customers = customers,
-            initialCustomerId = selectedCustomerId,
-            initialCustomerName = selectedCustomerName,
+            initialCustomerKeys = selectedCustomerKeys,
             initialPaymentFilters = selectedPaymentFilters,
-            onApply = { custId, custName, payFilters ->
-                selectedCustomerId = custId
-                selectedCustomerName = custName
+            onApply = { custKeys, custLabels, payFilters ->
+                selectedCustomerKeys = custKeys
+                selectedCustomerLabels = custLabels
                 selectedPaymentFilters = payFilters
                 showDeliveryFilterDialog = false
             },

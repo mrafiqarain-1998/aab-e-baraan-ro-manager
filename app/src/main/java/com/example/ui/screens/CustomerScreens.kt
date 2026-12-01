@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -113,301 +114,299 @@ fun CustomerListScreen(
         list.reversed()
     }
 
+    val totalCount = customers.size
+    val activeCount = remember(customers) { customers.count { it.active } }
+    val inactiveCount = remember(customers) { customers.count { !it.active } }
+    val totalMarketDue = remember(filteredCustomers, customers) {
+        filteredCustomers.sumOf { cust ->
+            val due = viewModel.getCustomerTotalDue(cust)
+            if (due > 0.0) due else 0.0
+        }
+    }
+
     Scaffold { padding ->
-        Column(
+        LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .background(WaterSkySurface)
+                .background(WaterSkySurface),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            // Header Bar with Compact Corner Search Icon
-            Surface(
-                color = Color.White,
-                shadowElevation = 2.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = "Customers",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = WaterNavyDark,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${filteredCustomers.size} Total • Active: ${customers.count { it.active }}",
-                                fontSize = 9.5.sp,
-                                color = TextSecondaryDark,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
+            // 1. NAVY SUMMARY NUMBER BOARD (Total | Active | Inactive — Matching Delivery Tab)
+            item(key = "customer_summary_board") {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = WaterNavyPrimary),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("customer_summary_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Smart Search Icon Button
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSearchOpen || searchQuery.isNotEmpty()) WaterNavyPrimary else WaterSkyLight,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clickable {
-                                        isSearchOpen = !isSearchOpen
-                                        if (!isSearchOpen) searchQuery = ""
-                                    }
-                                    .testTag("search_customer_toggle_btn")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (isSearchOpen || searchQuery.isNotEmpty()) Icons.Default.SearchOff else Icons.Default.Search,
-                                        contentDescription = "Search Customer",
-                                        tint = if (isSearchOpen || searchQuery.isNotEmpty()) Color.White else WaterNavyPrimary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.People,
+                                    contentDescription = null,
+                                    tint = WaterCyanBright,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Customers Summary",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-
-                            if (canAddCustomer) {
-                                Button(
-                                    onClick = { showAddDialog = true },
-                                    colors = waterPrimaryButtonColors(),
-                                    shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(34.dp).testTag("add_customer_top_btn")
-                                ) {
-                                    Icon(Icons.Default.PersonAdd, contentDescription = "Add New Customer", modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "+ Add Customer",
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.White.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "Due: Rs. ${totalMarketDue.toInt()}",
+                                    color = WarningAmber,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
                             }
                         }
-                    }
 
-                    // Smart Responsive Expandable Search Field
-                    AnimatedVisibility(
-                        visible = isSearchOpen || searchQuery.isNotEmpty(),
-                        enter = fadeIn(),
-                        exit = fadeOut()
-                    ) {
-                        Column {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            CompactFormTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("customer_search_input"),
-                                placeholder = "Search name, mobile, ID, area...",
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Default.Search,
-                                        contentDescription = null,
-                                        tint = WaterNavyPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                trailingIcon = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (searchQuery.isNotEmpty()) {
-                                            IconButton(
-                                                onClick = { searchQuery = "" },
-                                                modifier = Modifier.size(26.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Clear,
-                                                    contentDescription = "Clear",
-                                                    tint = TextSecondaryDark,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                isSearchOpen = false
-                                                searchQuery = ""
-                                            },
-                                            modifier = Modifier.size(26.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Close,
-                                                contentDescription = "Close Search",
-                                                tint = TextSecondaryDark,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-                                    }
-                                },
-                                height = 40.dp
-                            )
-                        }
-                    }
+                        Spacer(modifier = Modifier.height(8.dp))
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Filter Chips Row (Single-line compact tabs)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = if (selectedTypeFilter == null && statusFilter == null) WaterNavyPrimary else WaterSkyLight.copy(alpha = 0.7f),
+                        // Interactive Number Board Boxes: Total | Active | Inactive
+                        Row(
                             modifier = Modifier
-                                .height(29.dp)
-                                .weight(1f)
-                                .clickable {
+                                .fillMaxWidth()
+                                .testTag("customer_number_boards"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CustomerBoardTile(
+                                label = "Total",
+                                value = "$totalCount",
+                                accentColor = WaterCyanBright,
+                                selected = statusFilter == null,
+                                onClick = {
                                     selectedTypeFilter = null
                                     showOnlyDebt = false
                                     statusFilter = null
-                                }
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
-                                Text(
-                                    text = "All (${customers.size})",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 9.5.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    color = if (selectedTypeFilter == null && statusFilter == null) Color.White else WaterNavyDark
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = if (statusFilter == true) WaterNavyPrimary else WaterSkyLight.copy(alpha = 0.7f),
-                            modifier = Modifier
-                                .height(29.dp)
-                                .weight(1f)
-                                .clickable {
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("customer_board_total")
+                            )
+                            CustomerBoardTile(
+                                label = "Active",
+                                value = "$activeCount",
+                                accentColor = WaterMint,
+                                selected = statusFilter == true,
+                                onClick = {
                                     showOnlyDebt = false
                                     statusFilter = if (statusFilter == true) null else true
-                                }
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
-                                Text(
-                                    text = "Active (${customers.count { it.active }})",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 9.5.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    color = if (statusFilter == true) Color.White else WaterNavyDark
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = if (statusFilter == false) WaterNavyPrimary else WaterSkyLight.copy(alpha = 0.7f),
-                            modifier = Modifier
-                                .height(29.dp)
-                                .weight(1f)
-                                .clickable {
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("customer_board_active")
+                            )
+                            CustomerBoardTile(
+                                label = "Inactive",
+                                value = "$inactiveCount",
+                                accentColor = WarningAmber,
+                                selected = statusFilter == false,
+                                onClick = {
                                     showOnlyDebt = false
                                     statusFilter = if (statusFilter == false) null else false
-                                }
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
-                                Text(
-                                    text = "Inactive (${customers.count { !it.active }})",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 9.5.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    color = if (statusFilter == false) Color.White else WaterNavyDark
-                                )
-                            }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("customer_board_inactive")
+                            )
                         }
                     }
                 }
             }
 
-            // Customer List (Slightly narrower centered cards)
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
-                item {
+            // 2. ACTION ROW: [+ Add New Customer] [Search 40dp] — Matching Delivery Tab
+            item(key = "customer_action_row") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(0.94f),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "${filteredCustomers.size} Customers Shown",
-                            fontSize = 10.5.sp,
-                            color = TextPrimaryDark,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        val totalDebt = filteredCustomers.sumOf { cust ->
-                            val due = viewModel.getCustomerTotalDue(cust)
-                            if (due > 0.0) due else 0.0
-                        }
-                        Text(
-                            text = "Market Due: Rs. ${totalDebt.toInt()}",
-                            fontSize = 10.sp,
-                            color = WarningAmber,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-
-                if (filteredCustomers.isEmpty()) {
-                    item {
-                        Card(
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color.White),
-                            modifier = Modifier.fillMaxWidth(0.94f)
-                        ) {
-                            Box(
+                        if (canAddCustomer) {
+                            Button(
+                                onClick = { showAddDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = WaterAqua,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(28.dp),
-                                contentAlignment = Alignment.Center
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .testTag("add_customer_top_btn")
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(
-                                        Icons.Default.PersonSearch,
-                                        contentDescription = null,
-                                        tint = TextMuted,
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = "No customers matched your search query",
-                                        color = TextMuted,
-                                        fontSize = 11.sp
-                                    )
+                                Icon(
+                                    imageVector = Icons.Default.PersonAdd,
+                                    contentDescription = "Add New Customer",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "+ Add New Customer",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+
+                        // Compact Search Button (40.dp — same size as Delivery tab)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSearchOpen || searchQuery.isNotEmpty()) WaterNavyPrimary else Color.White,
+                            shadowElevation = 1.dp,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable {
+                                    isSearchOpen = !isSearchOpen
+                                    if (!isSearchOpen) searchQuery = ""
                                 }
+                                .testTag("search_customer_toggle_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSearchOpen || searchQuery.isNotEmpty()) Icons.Default.SearchOff else Icons.Default.Search,
+                                    contentDescription = "Search Customer",
+                                    tint = if (isSearchOpen || searchQuery.isNotEmpty()) Color.White else WaterNavyPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
-                } else {
+
+                    // Expandable Search Field
+                    AnimatedVisibility(
+                        visible = isSearchOpen || searchQuery.isNotEmpty(),
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        CompactFormTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = "Search name, mobile, ID, area...",
+                            height = 38.dp,
+                            trailingIcon = if (searchQuery.isNotEmpty()) {
+                                {
+                                    IconButton(
+                                        onClick = { searchQuery = "" },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Clear,
+                                            contentDescription = "Clear",
+                                            tint = TextSecondaryDark,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            } else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("customer_search_input")
+                        )
+                    }
+                }
+            }
+
+            // 3. LIST COUNT STRIP
+            item(key = "customer_list_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp, vertical = 1.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val filterLabel = when (statusFilter) {
+                        true -> "Active Customers"
+                        false -> "Inactive Customers"
+                        null -> "All Customers"
+                    }
+                    Text(
+                        text = "$filterLabel (${filteredCustomers.size})",
+                        fontSize = 10.5.sp,
+                        color = WaterNavyPrimary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (statusFilter != null) {
+                        Text(
+                            text = "Show All",
+                            fontSize = 9.5.sp,
+                            color = WaterAqua,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable { statusFilter = null }
+                        )
+                    }
+                }
+            }
+
+            if (filteredCustomers.isEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    Icons.Default.PersonSearch,
+                                    contentDescription = null,
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "No customers matched your search query",
+                                    color = TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
                     items(filteredCustomers, key = { it.id }) { customer ->
                         val isNewCustomer = viewModel.isRecordNewForCurrentUser(
                             type = "customer",
@@ -466,7 +465,6 @@ fun CustomerListScreen(
                             },
                             isViewOnly = isViewOnly
                         )
-                    }
                 }
             }
         }
@@ -565,41 +563,43 @@ fun CustomerCard(
     val hasMissingDetails = missingDetails.isNotEmpty()
 
     Card(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(containerColor = aiAuditCardContainerColor(aiAlerts, aiSettings, Color.White)),
-        border = aiAuditCardBorder(aiAlerts, aiSettings, null),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp),
+        border = aiAuditCardBorder(aiAlerts, aiSettings, BorderStroke(0.6.dp, BorderLight.copy(alpha = 0.75f))),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier
-            .fillMaxWidth(0.94f)
+            .fillMaxWidth()
             .clickable { onClick() }
             .testTag("customer_card_${customer.id}")
     ) {
-        Column(modifier = Modifier.padding(11.dp)) {
-            // Row 1: Customer Number & Customer Name + Blinking Orange Missing-Detail Dot + NEW Badge + Inline AI Alerts
+        Column(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            // Row 1: Code + Name + Status/AI/Badges + Due Amount
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(5.dp),
-                    color = WaterSkyLight
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (customer.active) WaterSkyLight else ErrorRedLight
                 ) {
                     Text(
                         text = customer.customerCode,
-                        color = WaterNavyPrimary,
+                        color = if (customer.active) WaterNavyPrimary else ErrorRed,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 9.5.sp,
+                        fontSize = 8.5.sp,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
-
                 Text(
                     text = customer.name,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = WaterNavyDark,
                     maxLines = 1,
@@ -609,7 +609,6 @@ fun CustomerCard(
                 )
 
                 if (aiSettings.enabled && aiAlerts.isNotEmpty()) {
-                    Spacer(modifier = Modifier.width(4.dp))
                     InlineAiRowIndicators(
                         alerts = aiAlerts,
                         settings = aiSettings,
@@ -618,16 +617,14 @@ fun CustomerCard(
                 }
 
                 if (hasMissingDetails) {
-                    Spacer(modifier = Modifier.width(4.dp))
                     BlinkingOrangeDot(
-                        dotSize = 9.dp,
+                        dotSize = 8.dp,
                         description = "Missing details: ${missingDetails.joinToString(", ")}",
                         modifier = Modifier.testTag("customer_missing_dot_${customer.id}")
                     )
                 }
 
                 if (isNew) {
-                    Spacer(modifier = Modifier.width(5.dp))
                     NewItemBadge(
                         onClick = onDismissNew,
                         modifier = Modifier.testTag("new_customer_badge_${customer.id}")
@@ -635,132 +632,155 @@ fun CustomerCard(
                 }
 
                 if (isEdited) {
-                    Spacer(modifier = Modifier.width(5.dp))
                     EditedItemBadge(
                         onClick = onDismissEdited,
                         modifier = Modifier.testTag("edited_customer_badge_${customer.id}")
                     )
                 }
+
+                if (effectiveDue > 0.01) {
+                    Text(
+                        text = "Due ${effectiveDue.toInt()}",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = ErrorRed,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // Row 2: Mobile Number & Creator (or Missing Detail hint)
+            // Row 2: Compact Phone/Area + Inline Quick Actions (WhatsApp, Call, Deliver)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Icon(
                         Icons.Default.Phone,
                         contentDescription = "Mobile Number",
                         tint = TextSecondaryDark,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(11.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = customer.phone,
-                        fontSize = 10.sp,
-                        color = TextPrimaryDark,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-
-                if (hasMissingDetails) {
-                    Text(
-                        text = "Missing: ${missingDetails.joinToString(", ")}",
-                        fontSize = 8.5.sp,
-                        color = WarningOrange,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                } else if (customer.createdBy.isNotBlank()) {
-                    Text(
-                        text = "By: ${customer.createdBy}",
-                        fontSize = 9.sp,
-                        color = TextMuted,
+                        text = buildString {
+                            append(customer.phone.ifBlank { "-" })
+                            if (customer.area.isNotBlank()) {
+                                append(" • ")
+                                append(customer.area)
+                            }
+                        },
+                        fontSize = 9.2.sp,
+                        color = TextSecondaryDark,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
-                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 7.dp), color = DividerColor)
-
-            // Compact Single-Line Actions: WhatsApp, Call, Edit, Pay, Deliver
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
                     Surface(
-                        shape = RoundedCornerShape(7.dp),
+                        shape = RoundedCornerShape(6.dp),
                         color = SuccessGreenLight,
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(26.dp)
                             .clickable {
                                 val targetNum = (if (customer.whatsapp.isNotBlank()) customer.whatsapp else customer.phone)
                                     .replace("-", "").replace(" ", "").replace("+", "")
                                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$targetNum"))
-                                try { context.startActivity(intent) } catch (e: Exception) {}
+                                try { context.startActivity(intent) } catch (_: Exception) {}
                             }
                             .testTag("customer_whatsapp_${customer.id}")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Chat, contentDescription = "WhatsApp", tint = SuccessGreen, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.Chat, contentDescription = "WhatsApp", tint = SuccessGreen, modifier = Modifier.size(13.dp))
                         }
                     }
 
                     Surface(
-                        shape = RoundedCornerShape(7.dp),
+                        shape = RoundedCornerShape(6.dp),
                         color = WaterSkyLight,
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(26.dp)
                             .clickable {
                                 val phoneNum = customer.phone.replace("-", "").replace(" ", "")
                                 val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNum"))
-                                try { context.startActivity(intent) } catch (e: Exception) {}
+                                try { context.startActivity(intent) } catch (_: Exception) {}
                             }
                             .testTag("customer_call_${customer.id}")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Call, contentDescription = "Call Customer", tint = WaterNavyPrimary, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.Call, contentDescription = "Call Customer", tint = WaterNavyPrimary, modifier = Modifier.size(13.dp))
+                        }
+                    }
+
+                    if (!isViewOnly) {
+                        Button(
+                            onClick = onDeliver,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            colors = waterPrimaryButtonColors(),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .height(26.dp)
+                                .testTag("customer_deliver_${customer.id}")
+                        ) {
+                            Icon(Icons.Default.LocalShipping, contentDescription = null, modifier = Modifier.size(12.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Deliver", fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
-
-                // Edit, Delete, and Pay Now are inside Customer Detail view (tap customer card)
-                if (!isViewOnly) {
-                    Button(
-                        onClick = onDeliver,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        colors = waterPrimaryButtonColors(),
-                        shape = RoundedCornerShape(7.dp),
-                        modifier = Modifier.height(30.dp).testTag("customer_deliver_${customer.id}")
-                    ) {
-                        Icon(Icons.Default.LocalShipping, contentDescription = null, modifier = Modifier.size(13.dp))
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text("Deliver", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
-                } else {
-                    Text(
-                        text = "Tap for details ›",
-                        fontSize = 8.5.sp,
-                        color = TextMuted,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
             }
+        }
+    }
+}
+
+@Composable
+private fun CustomerBoardTile(
+    label: String,
+    value: String,
+    accentColor: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.11f),
+        border = if (selected) BorderStroke(1.2.dp, accentColor) else null,
+        modifier = modifier.clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = value,
+                color = accentColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = label,
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }

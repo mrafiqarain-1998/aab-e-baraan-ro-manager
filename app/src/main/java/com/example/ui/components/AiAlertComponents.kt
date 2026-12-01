@@ -220,8 +220,7 @@ fun AiAlertDetailDialog(
     onMarkAsLearned: (AiAlertItem) -> Unit,
     onDismiss: () -> Unit,
     onAllowOnce: ((AiAlertItem) -> Unit)? = null,
-    onAlwaysAllowRule: ((AiAlertItem) -> Unit)? = null,
-    onAskAi: ((AiAlertItem) -> Unit)? = null
+    onAlwaysAllowRule: ((AiAlertItem) -> Unit)? = null
 ) {
     val lang = settings.language
     val roleClr = aiRoleColor(alert.role)
@@ -237,60 +236,30 @@ fun AiAlertDetailDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Primary Row: Apply Fix (if available) + Ask AI Chat
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (alert.fixActionType != AiFixActionType.NONE) {
-                        Button(
-                            onClick = {
-                                onApplyFix(alert)
-                                onDismiss()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                                .testTag("ai_alert_apply_fix_btn")
-                        ) {
-                            Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = alert.fixLabel(lang).ifBlank { if (lang == AiLanguage.ROMAN_URDU) "Sahi Karein" else "Apply Fix" },
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (onAskAi != null) {
-                        OutlinedButton(
-                            onClick = {
-                                onDismiss()
-                                onAskAi(alert)
-                            },
-                            border = BorderStroke(1.dp, WaterNavyPrimary),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                                .testTag("ai_alert_ask_ai_btn")
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = if (lang == AiLanguage.ROMAN_URDU) "AI se Poochain" else "Ask AI",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = WaterNavyPrimary,
-                                maxLines = 1
-                            )
-                        }
+                // Primary Row: Apply Fix (if available)
+                if (alert.fixActionType != AiFixActionType.NONE) {
+                    Button(
+                        onClick = {
+                            onApplyFix(alert)
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .testTag("ai_alert_apply_fix_btn")
+                    ) {
+                        Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = alert.fixLabel(lang).ifBlank { if (lang == AiLanguage.ROMAN_URDU) "Sahi Karein" else "Apply Fix" },
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
@@ -495,18 +464,11 @@ fun AiAlertsInsightsDialog(
     onOpenAiSettings: () -> Unit,
     onDismiss: () -> Unit,
     isAdmin: Boolean = true,
-    chatMessages: List<AiChatMessage> = emptyList(),
-    isChatStreaming: Boolean = false,
-    spellCheckEnabled: Boolean = true,
-    onSendChatMessage: (String) -> Unit = {},
-    onClearChat: () -> Unit = {},
     onMarkAsLearnedScoped: ((AiAlertItem, AiExceptionScope) -> Unit)? = null
 ) {
     val lang = settings.language
-    var activeTab by remember { mutableStateOf(0) } // 0 = Alerts & Audit, 1 = Ask AI Chat
     var selectedRoleFilter by remember { mutableStateOf<AiRole?>(null) }
     var focusedAlert by remember { mutableStateOf<AiAlertItem?>(null) }
-    var chatInput by remember { mutableStateOf("") }
 
     val filteredAlerts = remember(alerts, selectedRoleFilter) {
         if (selectedRoleFilter == null) alerts else alerts.filter { it.role == selectedRoleFilter }
@@ -522,16 +484,6 @@ fun AiAlertsInsightsDialog(
         }
     }
 
-    fun jumpToChatWithAlert(alert: AiAlertItem) {
-        activeTab = 1
-        val prompt = if (lang == AiLanguage.ROMAN_URDU) {
-            "Is alert ko detail mein samjhao aur best hal batao: \"${alert.title(lang)}\" — ${alert.message(lang)}"
-        } else {
-            "Explain this alert in detail and recommend the best solution: \"${alert.title(lang)}\" — ${alert.message(lang)}"
-        }
-        onSendChatMessage(prompt)
-    }
-
     if (focusedAlert != null) {
         AiAlertDetailDialog(
             alert = focusedAlert!!,
@@ -541,7 +493,6 @@ fun AiAlertsInsightsDialog(
             onMarkAsLearned = { handleScopedLearn(it, AiExceptionScope.ONE_TIME) },
             onAllowOnce = { handleScopedLearn(it, AiExceptionScope.ONE_TIME) },
             onAlwaysAllowRule = { handleScopedLearn(it, AiExceptionScope.ALWAYS_RULE) },
-            onAskAi = { jumpToChatWithAlert(it) },
             onDismiss = { focusedAlert = null }
         )
     }
@@ -627,91 +578,35 @@ fun AiAlertsInsightsDialog(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // Modern 2-Tab Switcher: Audit & Alerts | Ask AI Chat (Gemini)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        // Role Filter Chips
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.12f))
-                                .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(9.dp),
-                                color = if (activeTab == 0) WaterCyanBright else Color.Transparent,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(34.dp)
-                                    .clickable { activeTab = 0 }
-                                    .testTag("ai_tab_audit_alerts")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Insights,
-                                        contentDescription = null,
-                                        tint = if (activeTab == 0) WaterNavyDark else Color.White,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = "Audit & Tips (${alerts.size})",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (activeTab == 0) WaterNavyDark else Color.White,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(9.dp),
-                                color = if (activeTab == 1) WaterCyanBright else Color.Transparent,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(34.dp)
-                                    .clickable { activeTab = 1 }
-                                    .testTag("ai_tab_gemini_chat")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Forum,
-                                        contentDescription = null,
-                                        tint = if (activeTab == 1) WaterNavyDark else Color.White,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = if (lang == AiLanguage.ROMAN_URDU) "Ask AI (Chat)" else "Ask AI Chat",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (activeTab == 1) WaterNavyDark else Color.White,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-
-                        if (activeTab == 0) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            // Role Filter Chips
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                val allSelected = selectedRoleFilter == null
+                            val allSelected = selectedRoleFilter == null
+                            FilterChip(
+                                selected = allSelected,
+                                onClick = { selectedRoleFilter = null },
+                                label = { Text("All (${alerts.size})", fontSize = 10.sp, fontWeight = FontWeight.Bold) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = WaterCyanBright,
+                                    selectedLabelColor = WaterNavyDark,
+                                    containerColor = Color.White.copy(alpha = 0.14f),
+                                    labelColor = Color.White
+                                ),
+                                border = null,
+                                modifier = Modifier.height(30.dp)
+                            )
+                            AiRole.entries.forEach { role ->
+                                val count = alerts.count { it.role == role }
+                                val isSel = selectedRoleFilter == role
                                 FilterChip(
-                                    selected = allSelected,
-                                    onClick = { selectedRoleFilter = null },
-                                    label = { Text("All (${alerts.size})", fontSize = 10.sp, fontWeight = FontWeight.Bold) },
+                                    selected = isSel,
+                                    onClick = { selectedRoleFilter = role },
+                                    label = { Text("${role.labelEn} ($count)", fontSize = 10.sp, fontWeight = FontWeight.Bold) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = WaterCyanBright,
                                         selectedLabelColor = WaterNavyDark,
@@ -719,321 +614,21 @@ fun AiAlertsInsightsDialog(
                                         labelColor = Color.White
                                     ),
                                     border = null,
-                                    modifier = Modifier.height(30.dp)
+                                    modifier = Modifier.height(30.dp).testTag("ai_filter_${role.name.lowercase()}")
                                 )
-                                AiRole.entries.forEach { role ->
-                                    val count = alerts.count { it.role == role }
-                                    val isSel = selectedRoleFilter == role
-                                    FilterChip(
-                                        selected = isSel,
-                                        onClick = { selectedRoleFilter = role },
-                                        label = { Text("${role.labelEn} ($count)", fontSize = 10.sp, fontWeight = FontWeight.Bold) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = WaterCyanBright,
-                                            selectedLabelColor = WaterNavyDark,
-                                            containerColor = Color.White.copy(alpha = 0.14f),
-                                            labelColor = Color.White
-                                        ),
-                                        border = null,
-                                        modifier = Modifier.height(30.dp).testTag("ai_filter_${role.name.lowercase()}")
-                                    )
-                                }
                             }
                         }
                     }
                 }
 
-                if (activeTab == 1) {
-                    // =============================================================
-                    // TAB 1: GEMINI / CHATGPT-GRADE INTERACTIVE AI CHAT
-                    // =============================================================
-                    val chatScroll = rememberScrollState()
-                    LaunchedEffect(chatMessages.size, chatMessages.lastOrNull()?.text?.length) {
-                        chatScroll.animateScrollTo(chatScroll.maxValue)
-                    }
-
-                    val quickPrompts = remember(lang) {
-                        if (lang == AiLanguage.ROMAN_URDU) {
-                            listOf(
-                                "Aaj ka mukammal hisaab aur profit batao",
-                                "Kis customer ka udhaar sab se zyada overdue hai?",
-                                "Expenses kam karne ke 3 smart mashwaray do",
-                                "Stock aur bottles ki live halat check karo"
-                            )
-                        } else {
-                            listOf(
-                                "Summarize today's sales, cash & profit",
-                                "Which customers have the highest overdue udhaar?",
-                                "Give 3 practical ways to cut plant expenses",
-                                "Check current bottle & material stock health"
-                            )
-                        }
-                    }
-
-                    Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        // Messages list
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .verticalScroll(chatScroll)
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            if (chatMessages.isEmpty()) {
-                                Card(
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                                    border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.35f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(20.dp))
-                                            Text(
-                                                text = if (lang == AiLanguage.ROMAN_URDU) "Gemini AI Business Assistant" else "Gemini AI Business Assistant",
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = WaterNavyDark
-                                            )
-                                        }
-                                        Text(
-                                            text = if (lang == AiLanguage.ROMAN_URDU)
-                                                "Apne plant ke live data (sales, cash, udhaar, expenses, stock) ke baaray mein koi bhi sawaal poochain — bilkul Gemini / ChatGPT ki tarah foran jawab milega."
-                                            else
-                                                "Ask anything about your live plant data — sales, cash drawer, udhaar recovery, expenses, or stock — and get instant Gemini-powered guidance.",
-                                            fontSize = 10.5.sp,
-                                            color = TextSecondaryDark,
-                                            lineHeight = 15.sp
-                                        )
-                                        HorizontalDivider(color = BorderLight)
-                                        Text(
-                                            text = if (lang == AiLanguage.ROMAN_URDU) "Quick Sawaalat:" else "Quick Prompts:",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = WaterNavyPrimary
-                                        )
-                                        quickPrompts.forEach { prompt ->
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = WaterSkyLight.copy(alpha = 0.7f),
-                                                border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.3f)),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable(enabled = !isChatStreaming) {
-                                                        onSendChatMessage(prompt)
-                                                    }
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Text(
-                                                        text = prompt,
-                                                        fontSize = 10.5.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = WaterNavyDark,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    Icon(
-                                                        imageVector = Icons.AutoMirrored.Filled.Send,
-                                                        contentDescription = null,
-                                                        tint = WaterNavyPrimary,
-                                                        modifier = Modifier.size(14.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End
-                                ) {
-                                    TextButton(
-                                        onClick = onClearChat,
-                                        enabled = !isChatStreaming,
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                        modifier = Modifier.testTag("ai_chat_clear_btn")
-                                    ) {
-                                        Icon(Icons.Default.DeleteSweep, contentDescription = "Clear Chat", tint = TextSecondaryDark, modifier = Modifier.size(15.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = if (lang == AiLanguage.ROMAN_URDU) "Nayi Chat" else "New Chat",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = TextSecondaryDark
-                                        )
-                                    }
-                                }
-
-                                chatMessages.forEach { msg ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(
-                                                topStart = 14.dp,
-                                                topEnd = 14.dp,
-                                                bottomStart = if (msg.isUser) 14.dp else 4.dp,
-                                                bottomEnd = if (msg.isUser) 4.dp else 14.dp
-                                            ),
-                                            color = when {
-                                                msg.isUser -> WaterNavyPrimary
-                                                msg.isError -> AiAuditLightRedBg
-                                                else -> Color.White
-                                            },
-                                            border = if (msg.isUser) null else BorderStroke(
-                                                1.dp,
-                                                if (msg.isError) AiAuditLightRedBorder else BorderLight
-                                            ),
-                                            modifier = Modifier.widthIn(max = 360.dp)
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                if (!msg.isUser) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.AutoAwesome,
-                                                            contentDescription = null,
-                                                            tint = if (msg.isError) AiAuditDarkRedText else WaterAqua,
-                                                            modifier = Modifier.size(13.dp)
-                                                        )
-                                                        Text(
-                                                            text = "Gemini AI",
-                                                            fontSize = 9.5.sp,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            color = if (msg.isError) AiAuditDarkRedText else WaterNavyPrimary
-                                                        )
-                                                    }
-                                                }
-                                                if (msg.isStreaming && msg.text.isBlank()) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                    ) {
-                                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp), color = WaterNavyPrimary)
-                                                        Text(
-                                                            text = if (lang == AiLanguage.ROMAN_URDU) "Soch raha hai..." else "Thinking...",
-                                                            fontSize = 10.5.sp,
-                                                            color = TextSecondaryDark
-                                                        )
-                                                    }
-                                                } else {
-                                                    Text(
-                                                        text = msg.text + if (msg.isStreaming) " ▍" else "",
-                                                        fontSize = 11.5.sp,
-                                                        color = when {
-                                                            msg.isUser -> Color.White
-                                                            msg.isError -> AiAuditDarkRedText
-                                                            else -> TextPrimaryDark
-                                                        },
-                                                        lineHeight = 16.sp
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Chat Input Bar + Spell Check Bar
-                        Surface(
-                            color = Color.White,
-                            shadowElevation = 6.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                com.example.util.SpellCheckSuggestionBar(
-                                    text = chatInput,
-                                    enabled = spellCheckEnabled,
-                                    onApplyText = { chatInput = it }
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = chatInput,
-                                        onValueChange = { chatInput = it },
-                                        placeholder = {
-                                            Text(
-                                                text = if (lang == AiLanguage.ROMAN_URDU) "AI se kuch bhi poochain..." else "Ask Gemini AI anything...",
-                                                fontSize = 11.5.sp,
-                                                maxLines = 1
-                                            )
-                                        },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedTextColor = TextPrimaryDark,
-                                            unfocusedTextColor = TextPrimaryDark,
-                                            focusedBorderColor = WaterNavyPrimary,
-                                            unfocusedBorderColor = BorderLight
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("ai_chat_input_field")
-                                    )
-                                    FilledIconButton(
-                                        onClick = {
-                                            val q = chatInput.trim()
-                                            if (q.isNotEmpty() && !isChatStreaming) {
-                                                chatInput = ""
-                                                onSendChatMessage(q)
-                                            }
-                                        },
-                                        enabled = chatInput.isNotBlank() && !isChatStreaming,
-                                        colors = IconButtonDefaults.filledIconButtonColors(
-                                            containerColor = WaterNavyPrimary,
-                                            contentColor = Color.White
-                                        ),
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .testTag("ai_chat_send_btn")
-                                    ) {
-                                        if (isChatStreaming) {
-                                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                                        } else {
-                                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", modifier = Modifier.size(20.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // =============================================================
-                    // TAB 0: AUDIT ALERTS & ONLINE DEEP INSIGHTS
-                    // =============================================================
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState())
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                // AUDIT ALERTS & ONLINE DEEP INSIGHTS
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                         if (!settings.enabled) {
                             Card(
                                 shape = RoundedCornerShape(12.dp),
@@ -1112,7 +707,7 @@ fun AiAlertsInsightsDialog(
                                         when (onlineAiState) {
                                             is OnlineAiState.Idle -> {
                                                 Text(
-                                                    text = if (lang == AiLanguage.ROMAN_URDU) "Offline rules foran active hain. Deep CEO analysis ke liye 'Analyze' dabayein ya 'Ask AI' tab mein direct sawaal poochain." else "Offline rules are active instantly. Tap 'Analyze' for deep CEO insights or switch to 'Ask AI Chat'.",
+                                                    text = if (lang == AiLanguage.ROMAN_URDU) "Offline rules foran active hain. Deep CEO analysis ke liye 'Analyze' dabayein." else "Offline rules are active instantly. Tap 'Analyze' for deep CEO insights.",
                                                     fontSize = 10.sp,
                                                     color = TextSecondaryDark
                                                 )
@@ -1326,18 +921,6 @@ fun AiAlertsInsightsDialog(
                                                         color = Color(0xFF5E35B1)
                                                     )
                                                 }
-                                                TextButton(
-                                                    onClick = { jumpToChatWithAlert(item) },
-                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                                    modifier = Modifier.height(28.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "Ask AI",
-                                                        fontSize = 9.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = WaterAqua
-                                                    )
-                                                }
                                                 if (item.fixActionType != AiFixActionType.NONE) {
                                                     Button(
                                                         onClick = { onApplyFix(item) },
@@ -1361,7 +944,6 @@ fun AiAlertsInsightsDialog(
                                     }
                                 }
                             }
-                        }
                     }
                 }
             }

@@ -5,7 +5,7 @@ import com.example.model.Delivery
 enum class DeliveryPaymentFilter(val label: String, val urduLabel: String) {
     PAID("Paid", "وصول شدہ"),
     UNPAID("Unpaid", "ادھار / باقی"),
-    PARTIAL_DUE("Due (Partial)", "جزوی بقایا")
+    PARTIAL_DUE("Partially Paid", "جزوی بقایا")
 }
 
 data class DeliverySummaryMetrics(
@@ -24,6 +24,15 @@ object DeliveryFilterLogic {
         DeliveryPaymentFilter.UNPAID,
         DeliveryPaymentFilter.PARTIAL_DUE
     )
+
+    fun customerKey(customerId: String, customerName: String): String {
+        val cleanId = customerId.trim()
+        return if (cleanId.isNotEmpty()) {
+            "id:$cleanId"
+        } else {
+            "name:${customerName.trim().lowercase()}"
+        }
+    }
 
     fun remainingDue(delivery: Delivery): Double {
         if (delivery.totalAmount <= 0.0) return 0.0
@@ -55,16 +64,26 @@ object DeliveryFilterLogic {
         return false
     }
 
+    fun matchesAnyCustomer(
+        delivery: Delivery,
+        selectedCustomerKeys: Set<String>
+    ): Boolean {
+        if (selectedCustomerKeys.isEmpty()) return true
+        val delIdKey = delivery.customerId.trim().takeIf { it.isNotEmpty() }?.let { "id:$it" }
+        val delNameKey = delivery.customerName.trim().lowercase().takeIf { it.isNotEmpty() }?.let { "name:$it" }
+        return (delIdKey != null && delIdKey in selectedCustomerKeys) ||
+            (delNameKey != null && delNameKey in selectedCustomerKeys)
+    }
+
     fun filterDeliveries(
         periodDeliveries: List<Delivery>,
-        selectedCustomerId: String? = null,
-        selectedCustomerName: String? = null,
+        selectedCustomerKeys: Set<String> = emptySet(),
         selectedPaymentFilters: Set<DeliveryPaymentFilter> = emptySet(),
         searchQuery: String = ""
     ): List<Delivery> {
         val q = searchQuery.trim().lowercase()
         return periodDeliveries.filter { del ->
-            if (!matchesCustomer(del, selectedCustomerId, selectedCustomerName)) {
+            if (!matchesAnyCustomer(del, selectedCustomerKeys)) {
                 return@filter false
             }
             if (selectedPaymentFilters.isNotEmpty()) {
@@ -117,7 +136,6 @@ object DeliveryFilterLogic {
 
     fun formatActivePaymentFilterLabel(selectedPaymentFilters: Set<DeliveryPaymentFilter>): String {
         if (selectedPaymentFilters.isEmpty()) return "All"
-        if (selectedPaymentFilters == UNPAID_AND_DUE_SET) return "Unpaid + Due"
         return selectedPaymentFilters.joinToString(" + ") { it.label }
     }
 }
