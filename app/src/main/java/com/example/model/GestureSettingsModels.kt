@@ -20,10 +20,24 @@ enum class SwipeShortcutAction(
     }
 }
 
+enum class AutoUpdateSchedule(
+    val label: String,
+    val urduLabel: String,
+    val intervalMs: Long
+) {
+    ON_APP_OPEN("Har Launch", "ہر لانچ", 15L * 60L * 1000L),
+    DAILY("Daily", "روزانہ", 24L * 60L * 60L * 1000L),
+    WEEKLY("Weekly", "ہفتہ وار", 7L * 24L * 60L * 60L * 1000L),
+    OFF("Manual Only", "صرف مینوئل", Long.MAX_VALUE)
+}
+
 data class GestureShortcutSettings(
     val deliverySwipeRight: SwipeShortcutAction = SwipeShortcutAction.APPROVE,
     val deliverySwipeLeft: SwipeShortcutAction = SwipeShortcutAction.EDIT,
     val expenseSwipeRight: SwipeShortcutAction = SwipeShortcutAction.APPROVE,
     val expenseSwipeLeft: SwipeShortcutAction = SwipeShortcutAction.EDIT,
-    val hapticFeedbackEnabled: Boolean = true
+    val hapticFeedbackEnabled: Boolean = true,
+    val voiceConfirmationEnabled: Boolean = false,
+    val spellCheckEnabled: Boolean = true,
+    val autoUpdateSchedule: AutoUpdateSchedule = AutoUpdateSchedule.DAILY
 )

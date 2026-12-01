@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -25,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
 import com.example.model.AiAlertItem
+import com.example.model.AiExceptionScope
 import com.example.model.AiTargetType
 import com.example.model.AppModule
 import com.example.model.CashClosing
@@ -55,6 +59,7 @@ fun DailyCashClosingScreen(
     val deliveriesList by viewModel.deliveries.collectAsState()
     val previousClosings by viewModel.cashClosings.collectAsState()
     val aiSettings by viewModel.aiSettings.collectAsState()
+    val gestureSettings by viewModel.gestureSettings.collectAsState()
     val allAiAlerts by viewModel.allAiAlerts.collectAsState()
     val cashSummary: CashClosingSummary = remember(today, paymentsList, expensesList, deliveriesList, previousClosings) {
         viewModel.getDailyCashSummary(today)
@@ -62,13 +67,19 @@ fun DailyCashClosingScreen(
     val closingAiAlerts = remember(allAiAlerts) {
         allAiAlerts.filter { it.targetType == AiTargetType.CASH_CLOSING }
     }
-    val canApproveClosing = currentUser.role == UserRole.ADMIN ||
+    val isAdmin = currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN
+    val canApproveClosing = isAdmin ||
         viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.APPROVE)
+    val canDeleteClosing = isAdmin ||
+        viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)
 
     var actualCashText by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var closingToApprove by remember { mutableStateOf<CashClosing?>(null) }
     var closingToReject by remember { mutableStateOf<CashClosing?>(null) }
+    var closingToDelete by remember { mutableStateOf<CashClosing?>(null) }
+    var showClearAllDialog by remember { mutableStateOf(false) }
+    var expandedClosingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var activeAiAlert by remember { mutableStateOf<AiAlertItem?>(null) }
 
     val actualCash = actualCashText.toDoubleOrNull() ?: 0.0
@@ -133,58 +144,6 @@ fun DailyCashClosingScreen(
                             onOpenAlert = { activeAiAlert = it }
                         )
                     }
-                }
-            }
-        }
-
-        // 1. Header Card with Formula Explanation
-        item {
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = WaterNavyPrimary),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "Daily Cash Closing Drawer",
-                                color = Color.White,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "روزانہ کیش گنتی اور حساب بندش",
-                                color = WaterCyanBright,
-                                fontSize = 10.5.sp
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = WaterBlueDeep
-                        ) {
-                            Text(
-                                text = today,
-                                color = WaterSkyLight,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "Formula: Daily Net = Daily Received − OPEX Expenses (Pay from Sale only)",
-                        color = WaterSkyLight.copy(alpha = 0.9f),
-                        fontSize = 10.sp
-                    )
                 }
             }
         }
@@ -393,18 +352,86 @@ fun DailyCashClosingScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = "Physical Cash Count (گن کر لکھا گیا کیش)",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = WaterNavyPrimary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Physical Cash Count",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
+                                color = WaterNavyPrimary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "گن کر لکھا گیا کیش",
+                                fontSize = 10.sp,
+                                color = TextSecondaryDark,
+                                maxLines = 1
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = WaterSkyLight,
+                            border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .clickable {
+                                    actualCashText = cashSummary.expectedClosingCash.toInt().toString()
+                                }
+                                .testTag("fill_expected_cash_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoFixHigh,
+                                    contentDescription = "Match Expected Cash",
+                                    tint = WaterNavyPrimary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Match Expected",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = WaterNavyPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
 
                     OutlinedTextField(
                         value = actualCashText,
-                        onValueChange = { actualCashText = it },
-                        label = { Text("Actual Cash in Hand (دراز میں موجود کل رقم)*") },
-                        placeholder = { Text("Enter physical notes counted") },
+                        onValueChange = { actualCashText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = {
+                            Text(
+                                text = "Actual Cash in Hand (Rs.)*",
+                                maxLines = 1,
+                                softWrap = false,
+                                fontSize = 11.5.sp
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                text = "Enter physical notes counted",
+                                maxLines = 1,
+                                softWrap = false,
+                                fontSize = 11.5.sp
+                            )
+                        },
+                        prefix = {
+                            Text(
+                                text = "Rs. ",
+                                fontWeight = FontWeight.Bold,
+                                color = WaterNavyPrimary,
+                                fontSize = 12.sp
+                            )
+                        },
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -413,12 +440,9 @@ fun DailyCashClosingScreen(
                             focusedBorderColor = WaterNavyPrimary,
                             unfocusedBorderColor = BorderLight
                         ),
-                        modifier = Modifier.fillMaxWidth(),
-                        trailingIcon = {
-                            TextButton(onClick = { actualCashText = cashSummary.expectedClosingCash.toInt().toString() }) {
-                                Text("Matches Expected", fontSize = 9.5.sp, color = WaterAqua)
-                            }
-                        }
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("actual_cash_in_hand_input")
                     )
 
                     // Difference Banner
@@ -520,7 +544,7 @@ fun DailyCashClosingScreen(
                     OutlinedTextField(
                         value = notes,
                         onValueChange = { notes = it },
-                        label = { Text("Closing Notes / Reason for Difference (نوٹس)") },
+                        label = { Text("Closing Notes / Reason for Difference (نوٹس)", maxLines = 1, softWrap = false) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -529,6 +553,11 @@ fun DailyCashClosingScreen(
                             focusedBorderColor = WaterNavyPrimary,
                             unfocusedBorderColor = BorderLight
                         )
+                    )
+                    com.example.util.SpellCheckSuggestionBar(
+                        text = notes,
+                        enabled = gestureSettings.spellCheckEnabled,
+                        onApplyText = { notes = it }
                     )
 
                     Button(
@@ -557,12 +586,41 @@ fun DailyCashClosingScreen(
             }
         }
 
-        // 4. Past Closing Records
+        // 4. Past Closing Records (Collapsible Dropdown Rows)
         item {
-            SectionHeader(
-                title = "Past Closing Records",
-                urduTitle = "گزشتہ دنوں کی بندش"
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    SectionHeader(
+                        title = "Past Closing Records (${previousClosings.size})",
+                        urduTitle = "گزشتہ دنوں کی بندش — تفصیل کیلئے ڈراپ ڈاؤن دبائیں"
+                    )
+                }
+                if (canDeleteClosing && previousClosings.isNotEmpty()) {
+                    TextButton(
+                        onClick = { showClearAllDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("clear_all_past_closings_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = "Clear Past Closings",
+                            tint = ErrorRed,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Clear All",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ErrorRed
+                        )
+                    }
+                }
+            }
         }
 
         if (previousClosings.isEmpty()) {
@@ -570,103 +628,237 @@ fun DailyCashClosingScreen(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color.White,
+                    border = BorderStroke(1.dp, BorderLight),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(modifier = Modifier.padding(20.dp), contentAlignment = Alignment.Center) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.HistoryToggleOff,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(26.dp)
+                        )
                         Text(
-                            text = "No previous closing records yet. Today's submission will appear here.",
+                            text = "No past closing records yet.",
+                            color = WaterNavyDark,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp
+                        )
+                        Text(
+                            text = "Today's cash closing submission will start the new record history here.",
                             color = TextMuted,
-                            fontSize = 10.5.sp
+                            fontSize = 10.sp
                         )
                     }
                 }
             }
         } else {
             items(previousClosings, key = { it.id }) { close ->
+                val isExpanded = close.id in expandedClosingIds
                 val status = close.effectiveApprovalStatus
                 val (badgeLabel, badgeBg, badgeFg) = when {
                     close.isBalanced -> Triple("Balanced", SuccessGreenLight, SuccessGreen)
-                    status == "APPROVED" -> Triple("Approved (Drawer Cash)", SuccessGreenLight, SuccessGreen)
-                    status == "REJECTED" -> Triple("Rejected (Expected Cash)", ErrorRedLight, ErrorRed)
-                    else -> Triple("Pending Admin (Diff: ${close.difference.toInt()})", WarningOrangeLight, WarningOrange)
+                    status == "APPROVED" -> Triple("Approved", SuccessGreenLight, SuccessGreen)
+                    status == "REJECTED" -> Triple("Rejected", ErrorRedLight, ErrorRed)
+                    else -> Triple("Pending (${close.difference.toInt()})", WarningOrangeLight, WarningOrange)
                 }
 
                 Card(
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.White),
-                    modifier = Modifier.fillMaxWidth()
+                    border = BorderStroke(1.dp, if (isExpanded) WaterAqua.copy(alpha = 0.6f) else BorderLight),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (isExpanded) 3.dp else 1.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("past_closing_card_${close.id}")
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Compact Header Row with Dropdown Chevron Button
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    expandedClosingIds = if (isExpanded) {
+                                        expandedClosingIds - close.id
+                                    } else {
+                                        expandedClosingIds + close.id
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = close.date,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.5.sp,
-                                    color = WaterNavyPrimary
-                                )
-                                Text(
-                                    text = "Closed by: ${close.closedBy}",
-                                    fontSize = 10.sp,
-                                    color = TextSecondaryDark
-                                )
-                                Text(
-                                    text = "Expected: Rs.${close.expectedClosingCash.toInt()} • Drawer: Rs.${close.actualClosingCash.toInt()}",
-                                    fontSize = 9.5.sp,
-                                    color = TextMuted
-                                )
-                                Text(
-                                    text = "Next Day Opening: Rs. ${close.carryForwardOpeningCash.toInt()}",
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = WaterNavyPrimary
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = WaterSkyLight,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.CalendarToday,
+                                            contentDescription = null,
+                                            tint = WaterNavyPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = close.date,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        color = WaterNavyPrimary,
+                                        maxLines = 1
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Rs. ${close.actualClosingCash.toInt()}",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.5.sp,
+                                            color = TextPrimaryDark
+                                        )
+                                        StatusBadge(
+                                            text = badgeLabel,
+                                            backgroundColor = badgeBg,
+                                            textColor = badgeFg
+                                        )
+                                    }
+                                }
                             }
 
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "Rs. ${close.actualClosingCash.toInt()}",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    color = TextPrimaryDark
-                                )
-                                StatusBadge(
-                                    text = badgeLabel,
-                                    backgroundColor = badgeBg,
-                                    textColor = badgeFg
-                                )
+                            // Dedicated Dropdown Expand / Collapse Button
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isExpanded) WaterNavyPrimary else WaterSkyLight,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("past_closing_dropdown_${close.id}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                        contentDescription = if (isExpanded) "Hide details" else "Show details",
+                                        tint = if (isExpanded) Color.White else WaterNavyPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
 
-                        if (canApproveClosing && close.isDifferencePendingApproval) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        // Collapsible Full Details Body
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = expandVertically(),
+                            exit = shrinkVertically()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFFF8FAFC))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = { closingToReject = close },
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.weight(1f).height(36.dp)
-                                ) {
-                                    Text("Reject Diff", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                HorizontalDivider(color = BorderLight)
+                                Spacer(modifier = Modifier.height(2.dp))
+
+                                PastClosingDetailRow("Closed By", close.closedBy.ifBlank { "Staff" })
+                                PastClosingDetailRow("Opening Cash", "Rs. ${close.openingCash.toInt()}")
+                                PastClosingDetailRow("+ Cash Collected", "Rs. ${close.customerCashCollected.toInt()}", SuccessGreen)
+                                PastClosingDetailRow("- Cash Expenses", "Rs. ${close.cashExpenses.toInt()}", ErrorRed)
+                                PastClosingDetailRow("Expected Drawer Cash", "Rs. ${close.expectedClosingCash.toInt()}", WaterNavyPrimary)
+                                PastClosingDetailRow("Actual Counted Cash", "Rs. ${close.actualClosingCash.toInt()}", WaterNavyDark)
+                                if (!close.isBalanced) {
+                                    val diffPrefix = if (close.difference > 0) "+" else ""
+                                    PastClosingDetailRow(
+                                        "Difference",
+                                        "${diffPrefix}Rs. ${close.difference.toInt()}",
+                                        if (close.difference < 0) ErrorRed else WarningOrange
+                                    )
                                 }
-                                Button(
-                                    onClick = { closingToApprove = close },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen, contentColor = Color.White),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.weight(1f).height(36.dp)
-                                ) {
-                                    Text("Approve Diff", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                PastClosingDetailRow(
+                                    "Next Day Opening Cash",
+                                    "Rs. ${close.carryForwardOpeningCash.toInt()}",
+                                    WaterNavyPrimary
+                                )
+                                if (close.notes.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color.White,
+                                        border = BorderStroke(1.dp, BorderLight),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Note: ${close.notes}",
+                                            fontSize = 10.sp,
+                                            color = TextSecondaryDark,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+
+                                if (canApproveClosing && close.isDifferencePendingApproval) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { closingToReject = close },
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.weight(1f).height(36.dp)
+                                        ) {
+                                            Text("Reject Diff", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Button(
+                                            onClick = { closingToApprove = close },
+                                            colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen, contentColor = Color.White),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.weight(1f).height(36.dp)
+                                        ) {
+                                            Text("Approve Diff", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+
+                                if (canDeleteClosing) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        TextButton(
+                                            onClick = { closingToDelete = close },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            modifier = Modifier.testTag("delete_closing_btn_${close.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = "Delete Record",
+                                                tint = ErrorRed,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Delete Record",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = ErrorRed
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -734,14 +926,161 @@ fun DailyCashClosingScreen(
         )
     }
 
+    closingToDelete?.let { closing ->
+        AlertDialog(
+            onDismissRequest = { closingToDelete = null },
+            containerColor = Color.White,
+            title = { Text("Delete Past Closing Record?", fontWeight = FontWeight.Bold, color = ErrorRed) },
+            text = {
+                Text(
+                    "Delete cash closing record for ${closing.date} (Rs. ${closing.actualClosingCash.toInt()})? This will also sync to cloud.",
+                    fontSize = 11.5.sp,
+                    color = TextPrimaryDark
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCashClosing(closing.id)
+                        expandedClosingIds = expandedClosingIds - closing.id
+                        closingToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = Color.White)
+                ) {
+                    Text("Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { closingToDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            containerColor = Color.White,
+            title = { Text("Clear All Past Closing Records?", fontWeight = FontWeight.Bold, color = ErrorRed) },
+            text = {
+                Text(
+                    "Remove all ${previousClosings.size} saved cash closing record(s) so fresh records start cleanly from today?",
+                    fontSize = 11.5.sp,
+                    color = TextPrimaryDark
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.clearPastCashClosings(beforeDate = null)
+                        expandedClosingIds = emptySet()
+                        showClearAllDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = Color.White)
+                ) {
+                    Text("Clear All", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    closingToDelete?.let { closing ->
+        AlertDialog(
+            onDismissRequest = { closingToDelete = null },
+            containerColor = Color.White,
+            title = { Text("Delete Past Closing Record?", fontWeight = FontWeight.Bold, color = ErrorRed) },
+            text = {
+                Text(
+                    "Delete cash closing record for ${closing.date} (Rs. ${closing.actualClosingCash.toInt()})? This will also sync to cloud.",
+                    fontSize = 11.5.sp,
+                    color = TextPrimaryDark
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCashClosing(closing.id)
+                        expandedClosingIds = expandedClosingIds - closing.id
+                        closingToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = Color.White)
+                ) {
+                    Text("Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { closingToDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            containerColor = Color.White,
+            title = { Text("Clear All Past Closing Records?", fontWeight = FontWeight.Bold, color = ErrorRed) },
+            text = {
+                Text(
+                    "Remove all ${previousClosings.size} saved cash closing record(s) so fresh records start cleanly from today?",
+                    fontSize = 11.5.sp,
+                    color = TextPrimaryDark
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.clearPastCashClosings(beforeDate = null)
+                        expandedClosingIds = emptySet()
+                        showClearAllDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = Color.White)
+                ) {
+                    Text("Clear All", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (activeAiAlert != null) {
         AiAlertDetailDialog(
             alert = activeAiAlert!!,
             settings = aiSettings,
             onToggleLanguage = { viewModel.toggleAiLanguage() },
             onApplyFix = { alert -> viewModel.applyAiAlertFix(alert) },
-            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onAllowOnce = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ONE_TIME) },
+            onAlwaysAllowRule = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ALWAYS_RULE) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ONE_TIME) },
             onDismiss = { activeAiAlert = null }
+        )
+    }
+}
+
+@Composable
+private fun PastClosingDetailRow(
+    label: String,
+    value: String,
+    valueColor: Color = TextPrimaryDark
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            color = TextSecondaryDark
+        )
+        Text(
+            text = value,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = valueColor
         )
     }
 }

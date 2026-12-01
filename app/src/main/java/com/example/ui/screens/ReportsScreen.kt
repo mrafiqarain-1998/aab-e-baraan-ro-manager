@@ -42,8 +42,6 @@ fun ReportsScreen(
     viewModel: WaterPlantViewModel
 ) {
     val context = LocalContext.current
-    val stats by viewModel.dashboardStats.collectAsState()
-    val customers by viewModel.customers.collectAsState()
     val deliveries by viewModel.deliveries.collectAsState()
     val payments by viewModel.payments.collectAsState()
     val expenses by viewModel.expenses.collectAsState()
@@ -317,129 +315,12 @@ fun ReportsScreen(
                 }
             }
         }
-
-        // Financial Snapshot
-        item {
-            SectionHeader(
-                title = "Financial Overview",
-                urduTitle = "آمدن اور اخراجات کا تقابل"
-            )
-        }
-
-        item {
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ReportLine(label = "Billed Deliveries (سیلز)", amount = stats.todaySales, isPositive = true, color = WaterNavyPrimary)
-                    ReportLine(label = "Cash In Drawer (نقد وصولی)", amount = stats.todayCashCollected, isPositive = true, color = SuccessGreen)
-                    ReportLine(label = "Online / Bank Income (آن لائن)", amount = stats.todayDigitalCollected, isPositive = true, color = WaterAqua)
-                    ReportLine(label = "Operating Expenses (اخراجات)", amount = stats.todayExpenses, isPositive = false, color = ErrorRed)
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = DividerColor)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "Net Operating Profit",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = WaterNavyPrimary
-                            )
-                            Text(
-                                text = "خالص بچت",
-                                fontSize = 10.sp,
-                                color = TextSecondaryDark
-                            )
-                        }
-
-                        Text(
-                            text = "Rs. ${stats.estimatedProfit.toInt()}",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = if (stats.estimatedProfit >= 0) SuccessGreen else ErrorRed
-                        )
-                    }
-                }
-            }
-        }
-
-        // Outstanding Receivables List
-        item {
-            SectionHeader(
-                title = "Market Receivables (ادھار تفصیل)",
-                urduTitle = "کس گاہک پر کتنا ادھار ہے"
-            )
-        }
-
-        val debtCustomers = customers.filter { it.currentBalance > 0 }.sortedByDescending { it.currentBalance }
-        items(debtCustomers.size) { index ->
-            val cust = debtCustomers[index]
-            Card(
-                shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = cust.name,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp,
-                            color = WaterNavyPrimary
-                        )
-                        Text(
-                            text = "${cust.area} • Empties: ${cust.emptyBottlesOwed}",
-                            fontSize = 10.sp,
-                            color = TextSecondaryDark
-                        )
-                    }
-
-                    Text(
-                        text = "Rs. ${cust.currentBalance.toInt()}",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = ErrorRed
-                    )
-                }
-            }
-        }
     }
 
     previewPdfRequest?.let { req ->
         PdfPreviewDialog(
             request = req,
             onDismiss = { previewPdfRequest = null }
-        )
-    }
-}
-
-@Composable
-fun ReportLine(label: String, amount: Double, isPositive: Boolean, color: Color) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(text = label, fontSize = 11.5.sp, color = TextSecondaryDark)
-        Text(
-            text = (if (isPositive) "" else "- ") + "Rs. ${amount.toInt()}",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = color
         )
     }
 }

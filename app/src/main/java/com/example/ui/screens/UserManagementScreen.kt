@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -1200,158 +1201,260 @@ private fun AdminSpecialControlsCard(
         PermissionAction.ADD.name in permissions[AppModule.FACTORY_MATERIALS.name].orEmpty()
     val canAddNewItems = PermissionAction.ADD.name in permissions[AppModule.NEW_ITEMS.name].orEmpty()
 
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = WaterSkyLight.copy(alpha = 0.65f),
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
         border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.45f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("admin_special_controls_card")
     ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = "Admin Special Controls (ایڈمن خصوصی اختیارات)",
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = WaterNavyPrimary
-            )
-            Text(
-                text = "Allow or block staff from changing customer rates, adding stock, or adding new items/sizes.",
-                fontSize = 9.sp,
-                color = TextSecondaryDark
-            )
-
-            AdminControlToggleRow(
-                title = "Change Customer Rates",
-                subtitle = "گاہک کے بوتل ریٹ سیٹ یا تبدیل کرنے کی اجازت",
-                checked = canChangeRates,
-                tag = "toggle_ctrl_customer_rates",
-                onCheckedChange = { allowed ->
-                    val next = permissions.toMutableMap()
-                    next[AppModule.CUSTOMER_RATES.name] = if (allowed) {
-                        listOf(PermissionAction.VIEW.name, PermissionAction.ADD.name, PermissionAction.EDIT.name)
-                    } else {
-                        listOf(PermissionAction.VIEW.name)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Card Header Banner
+            Surface(
+                color = WaterNavyPrimary.copy(alpha = 0.06f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = WaterNavyPrimary,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.AdminPanelSettings,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
-                    onPermissionsChanged(next)
-                }
-            )
-
-            HorizontalDivider(color = BorderLight.copy(alpha = 0.6f))
-
-            AdminControlToggleRow(
-                title = "Add Stock (Bottles & Materials)",
-                subtitle = "نیا بوتل یا فیکٹری میٹریل اسٹاک شامل کرنے کی اجازت",
-                checked = canAddStock,
-                tag = "toggle_ctrl_add_stock",
-                onCheckedChange = { allowed ->
-                    val next = permissions.toMutableMap()
-                    val bottleActions = next[AppModule.BOTTLE_STOCK.name].orEmpty().toMutableSet()
-                    val matActions = next[AppModule.FACTORY_MATERIALS.name].orEmpty().toMutableSet()
-                    if (allowed) {
-                        bottleActions.add(PermissionAction.VIEW.name)
-                        bottleActions.add(PermissionAction.ADD.name)
-                        matActions.add(PermissionAction.VIEW.name)
-                        matActions.add(PermissionAction.ADD.name)
-                    } else {
-                        bottleActions.remove(PermissionAction.ADD.name)
-                        matActions.remove(PermissionAction.ADD.name)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Special Access Controls",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = WaterNavyPrimary
+                        )
+                        Text(
+                            text = "ایڈمن خصوصی اختیارات — ریٹ، اسٹاک اور ڈیٹا کنٹرول",
+                            fontSize = 9.sp,
+                            color = TextSecondaryDark
+                        )
                     }
-                    next[AppModule.BOTTLE_STOCK.name] = bottleActions.toList()
-                    next[AppModule.FACTORY_MATERIALS.name] = matActions.toList()
-                    onPermissionsChanged(next)
                 }
-            )
+            }
 
-            HorizontalDivider(color = BorderLight.copy(alpha = 0.6f))
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Group 1: Operational Rights
+                Text(
+                    text = "OPERATIONAL RIGHTS",
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.7.sp,
+                    color = WaterBlueDeep
+                )
 
-            AdminControlToggleRow(
-                title = "Add New Items & Sizes",
-                subtitle = "نیا بوتل سائز، آئٹم، میٹریل یا خرچہ کیٹیگری بنانے کی اجازت",
-                checked = canAddNewItems,
-                tag = "toggle_ctrl_new_items",
-                onCheckedChange = { allowed ->
-                    val next = permissions.toMutableMap()
-                    next[AppModule.NEW_ITEMS.name] = if (allowed) {
-                        listOf(PermissionAction.VIEW.name, PermissionAction.ADD.name, PermissionAction.EDIT.name)
-                    } else {
-                        emptyList()
+                AdminControlToggleRow(
+                    icon = Icons.Default.PriceChange,
+                    title = "Change Customer Rates",
+                    subtitle = "گاہک کے بوتل ریٹ سیٹ یا تبدیل کرنے کی اجازت",
+                    checked = canChangeRates,
+                    onLabel = "ALLOWED",
+                    offLabel = "BLOCKED",
+                    tag = "toggle_ctrl_customer_rates",
+                    onCheckedChange = { allowed ->
+                        val next = permissions.toMutableMap()
+                        next[AppModule.CUSTOMER_RATES.name] = if (allowed) {
+                            listOf(PermissionAction.VIEW.name, PermissionAction.ADD.name, PermissionAction.EDIT.name)
+                        } else {
+                            listOf(PermissionAction.VIEW.name)
+                        }
+                        onPermissionsChanged(next)
                     }
-                    onPermissionsChanged(next)
-                }
-            )
+                )
 
-            HorizontalDivider(color = BorderLight.copy(alpha = 0.6f))
+                AdminControlToggleRow(
+                    icon = Icons.Default.Inventory2,
+                    title = "Add Stock (Bottles & Materials)",
+                    subtitle = "نیا بوتل یا فیکٹری میٹریل اسٹاک شامل کرنے کی اجازت",
+                    checked = canAddStock,
+                    onLabel = "ALLOWED",
+                    offLabel = "BLOCKED",
+                    tag = "toggle_ctrl_add_stock",
+                    onCheckedChange = { allowed ->
+                        val next = permissions.toMutableMap()
+                        val bottleActions = next[AppModule.BOTTLE_STOCK.name].orEmpty().toMutableSet()
+                        val matActions = next[AppModule.FACTORY_MATERIALS.name].orEmpty().toMutableSet()
+                        if (allowed) {
+                            bottleActions.add(PermissionAction.VIEW.name)
+                            bottleActions.add(PermissionAction.ADD.name)
+                            matActions.add(PermissionAction.VIEW.name)
+                            matActions.add(PermissionAction.ADD.name)
+                        } else {
+                            bottleActions.remove(PermissionAction.ADD.name)
+                            matActions.remove(PermissionAction.ADD.name)
+                        }
+                        next[AppModule.BOTTLE_STOCK.name] = bottleActions.toList()
+                        next[AppModule.FACTORY_MATERIALS.name] = matActions.toList()
+                        onPermissionsChanged(next)
+                    }
+                )
 
-            Text(
-                text = "Data Visibility Controls (ڈیٹا چھپانے کا کنٹرول)",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = WarningOrange,
-                modifier = Modifier.padding(top = 2.dp)
-            )
+                AdminControlToggleRow(
+                    icon = Icons.Default.AddCircleOutline,
+                    title = "Add New Items & Sizes",
+                    subtitle = "نیا بوتل سائز، آئٹم، میٹریل یا خرچہ کیٹیگری بنانے کی اجازت",
+                    checked = canAddNewItems,
+                    onLabel = "ALLOWED",
+                    offLabel = "BLOCKED",
+                    tag = "toggle_ctrl_new_items",
+                    onCheckedChange = { allowed ->
+                        val next = permissions.toMutableMap()
+                        next[AppModule.NEW_ITEMS.name] = if (allowed) {
+                            listOf(PermissionAction.VIEW.name, PermissionAction.ADD.name, PermissionAction.EDIT.name)
+                        } else {
+                            emptyList()
+                        }
+                        onPermissionsChanged(next)
+                    }
+                )
 
-            AdminControlToggleRow(
-                title = "Hide Other Users' Data (Own Data Only)",
-                subtitle = "صرف اس یوزر کا اپنا ڈیٹا نظر آئے — دوسرے عملے کی انٹریز چھپ جائیں",
-                checked = restrictToOwnDataOnly,
-                tag = "toggle_ctrl_own_data_only",
-                onCheckedChange = onRestrictOwnDataChanged
-            )
+                HorizontalDivider(color = BorderLight, modifier = Modifier.padding(vertical = 2.dp))
 
-            HorizontalDivider(color = BorderLight.copy(alpha = 0.6f))
+                // Group 2: Data Privacy / Visibility Locks
+                Text(
+                    text = "DATA VISIBILITY LOCKS (ڈیٹا چھپانے کا کنٹرول)",
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.7.sp,
+                    color = WarningOrange
+                )
 
-            AdminControlToggleRow(
-                title = "Hide Old / Past Data (Today Only)",
-                subtitle = "صرف آج کا ڈیٹا نظر آئے — گزشتہ دنوں کا پرانا ریکارڈ چھپ جائے",
-                checked = restrictToTodayOnly,
-                tag = "toggle_ctrl_today_only",
-                onCheckedChange = onRestrictTodayOnlyChanged
-            )
+                AdminControlToggleRow(
+                    icon = Icons.Default.PersonSearch,
+                    title = "Hide Other Users' Data (Own Only)",
+                    subtitle = "صرف اپنا ڈیٹا نظر آئے — دوسرے عملے کی انٹریز چھپ جائیں",
+                    checked = restrictToOwnDataOnly,
+                    onLabel = "LOCKED",
+                    offLabel = "ALL STAFF",
+                    activeColor = WarningOrange,
+                    tag = "toggle_ctrl_own_data_only",
+                    onCheckedChange = onRestrictOwnDataChanged
+                )
+
+                AdminControlToggleRow(
+                    icon = Icons.Default.Today,
+                    title = "Hide Past Days Data (Today Only)",
+                    subtitle = "صرف آج کا ڈیٹا نظر آئے — گزشتہ دنوں کا ریکارڈ چھپ جائے",
+                    checked = restrictToTodayOnly,
+                    onLabel = "TODAY ONLY",
+                    offLabel = "ALL DATES",
+                    activeColor = WarningOrange,
+                    tag = "toggle_ctrl_today_only",
+                    onCheckedChange = onRestrictTodayOnlyChanged
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun AdminControlToggleRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
     subtitle: String,
     checked: Boolean,
+    onLabel: String,
+    offLabel: String,
     tag: String,
+    activeColor: Color = SuccessGreen,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (checked) activeColor.copy(alpha = 0.06f) else Color(0xFFF8FAFC),
+        border = BorderStroke(1.dp, if (checked) activeColor.copy(alpha = 0.35f) else BorderLight),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(
-                text = title,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = WaterNavyDark
-            )
-            Text(
-                text = subtitle,
-                fontSize = 8.5.sp,
-                color = TextSecondaryDark
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (checked) activeColor.copy(alpha = 0.16f) else Color(0xFFE2E8F0).copy(alpha = 0.6f),
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (checked) activeColor else TextSecondaryDark,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = title,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = WaterNavyDark,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = if (checked) activeColor.copy(alpha = 0.16f) else Color(0xFFE2E8F0)
+                    ) {
+                        Text(
+                            text = if (checked) onLabel else offLabel,
+                            fontSize = 7.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (checked) activeColor else TextSecondaryDark,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    fontSize = 8.5.sp,
+                    color = TextSecondaryDark,
+                    lineHeight = 12.sp
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                modifier = Modifier.testTag(tag),
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = activeColor,
+                    uncheckedThumbColor = Color.White,
+                    uncheckedTrackColor = Color(0xFFCBD5E1)
+                )
             )
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(tag),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = SuccessGreen,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = ErrorRed.copy(alpha = 0.45f)
-            )
-        )
     }
 }
 
@@ -1361,100 +1464,261 @@ private fun PermissionMatrixEditor(
     onPermissionsChanged: (Map<String, List<String>>) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val enabledModulesCount = remember(permissions) {
+        AppModule.entries.count { permissions[it.name].orEmpty().isNotEmpty() }
+    }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Granular Module Permissions (تفصیلی اختیارات)",
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = WaterNavyPrimary
-            )
-            TextButton(onClick = { expanded = !expanded }) {
-                Text(if (expanded) "Hide" else "Customize", fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-
-        if (expanded) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color(0xFFF8FAFC),
-                border = BorderStroke(1.dp, BorderLight),
-                modifier = Modifier.fillMaxWidth()
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, if (expanded) WaterNavyPrimary.copy(alpha = 0.45f) else BorderLight),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Collapsible Header Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = WaterSkyLight,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.GridView,
+                                contentDescription = null,
+                                tint = WaterNavyPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = "Granular Module Rights",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = WaterNavyPrimary
+                        )
+                        Text(
+                            text = "$enabledModulesCount / ${AppModule.entries.size} modules enabled • تفصیلی اختیارات",
+                            fontSize = 9.sp,
+                            color = TextSecondaryDark
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (expanded) WaterNavyPrimary else WaterSkyLight
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = if (expanded) "Hide" else "Customize",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (expanded) Color.White else WaterNavyPrimary
+                        )
+                        Icon(
+                            imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = if (expanded) Color.White else WaterNavyPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+
+            if (expanded) {
+                HorizontalDivider(color = BorderLight)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFF8FAFC))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     AppModule.entries.forEach { module ->
                         val currentActions = permissions[module.name].orEmpty().toSet()
                         val isHidden = currentActions.isEmpty()
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                        val isFull = currentActions.size == PermissionAction.entries.size
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.White,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isHidden) ErrorRed.copy(alpha = 0.25f) else BorderLight
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = "${module.title} (${module.urduTitle})",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isHidden) ErrorRed else WaterNavyDark
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = if (isHidden) ErrorRedLight else SuccessGreenLight
+                                // Module Name + Quick Presets (All | View | Off)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = if (isHidden) "Hidden (بند)" else "Visible (${currentActions.size})",
-                                        fontSize = 8.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isHidden) ErrorRed else SuccessGreen,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                PermissionAction.entries.forEach { action ->
-                                    val checked = action.name in currentActions
-                                    FilterChip(
-                                        selected = checked,
-                                        onClick = {
-                                            val nextSet = when {
-                                                // Unchecking VIEW hides the entire module completely (clears all actions)
-                                                checked && action == PermissionAction.VIEW -> emptySet()
-                                                checked -> currentActions - action.name
-                                                // Checking any action automatically grants VIEW too
-                                                else -> currentActions + action.name + PermissionAction.VIEW.name
+                                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                        Text(
+                                            text = module.title,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isHidden) ErrorRed else WaterNavyDark,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = module.urduTitle,
+                                            fontSize = 8.5.sp,
+                                            color = TextSecondaryDark,
+                                            maxLines = 1
+                                        )
+                                    }
+
+                                    // Quick 1-Tap Presets: Full / View / Off
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        ModulePresetMiniBtn(
+                                            label = "Full",
+                                            selected = isFull,
+                                            activeColor = SuccessGreen,
+                                            onClick = {
+                                                val updated = permissions.toMutableMap()
+                                                updated[module.name] = PermissionAction.entries.map { it.name }
+                                                onPermissionsChanged(updated)
                                             }
-                                            val updatedMap = permissions.toMutableMap()
-                                            updatedMap[module.name] = nextSet.toList()
-                                            onPermissionsChanged(updatedMap)
-                                        },
-                                        label = {
-                                            Text(
-                                                text = action.name.lowercase().replaceFirstChar { it.uppercase() },
-                                                fontSize = 8.5.sp,
-                                                maxLines = 1
-                                            )
-                                        },
-                                        colors = waterFilterChipColors()
-                                    )
+                                        )
+                                        ModulePresetMiniBtn(
+                                            label = "View",
+                                            selected = currentActions == setOf(PermissionAction.VIEW.name),
+                                            activeColor = WaterNavyPrimary,
+                                            onClick = {
+                                                val updated = permissions.toMutableMap()
+                                                updated[module.name] = listOf(PermissionAction.VIEW.name)
+                                                onPermissionsChanged(updated)
+                                            }
+                                        )
+                                        ModulePresetMiniBtn(
+                                            label = "Off",
+                                            selected = isHidden,
+                                            activeColor = ErrorRed,
+                                            onClick = {
+                                                val updated = permissions.toMutableMap()
+                                                updated[module.name] = emptyList()
+                                                onPermissionsChanged(updated)
+                                            }
+                                        )
+                                    }
+                                }
+
+                                // Individual Action Pills
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    PermissionAction.entries.forEach { action ->
+                                        val checked = action.name in currentActions
+                                        val chipColor = when (action) {
+                                            PermissionAction.DELETE -> ErrorRed
+                                            PermissionAction.APPROVE -> SuccessGreen
+                                            PermissionAction.MANAGE -> Color(0xFF5E35B1)
+                                            else -> WaterNavyPrimary
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (checked) chipColor else Color(0xFFF1F5F9),
+                                            border = if (checked) null else BorderStroke(1.dp, BorderLight),
+                                            modifier = Modifier
+                                                .height(30.dp)
+                                                .clickable {
+                                                    val nextSet = when {
+                                                        checked && action == PermissionAction.VIEW -> emptySet()
+                                                        checked -> currentActions - action.name
+                                                        else -> currentActions + action.name + PermissionAction.VIEW.name
+                                                    }
+                                                    val updatedMap = permissions.toMutableMap()
+                                                    updatedMap[module.name] = nextSet.toList()
+                                                    onPermissionsChanged(updatedMap)
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                if (checked) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = action.name.lowercase().replaceFirstChar { it.uppercase() },
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (checked) Color.White else TextSecondaryDark,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        if (module != AppModule.entries.last()) {
-                            HorizontalDivider(color = BorderLight.copy(alpha = 0.6f))
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ModulePresetMiniBtn(
+    label: String,
+    selected: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = if (selected) activeColor else Color(0xFFF1F5F9),
+        border = if (selected) null else BorderStroke(1.dp, BorderLight),
+        modifier = Modifier
+            .height(24.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 7.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (selected) Color.White else TextSecondaryDark,
+                maxLines = 1
+            )
         }
     }
 }

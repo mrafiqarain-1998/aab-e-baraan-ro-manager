@@ -652,6 +652,25 @@ class PlantDataStorage(private val context: Context) {
     fun loadTransactionViews(): List<TransactionViewReceipt> =
         loadList("db_transaction_views.json", TransactionViewReceipt::class.java).orEmpty()
 
+    /**
+     * One-time migration flag so legacy past cash closing records are cleaned once
+     * and fresh records start cleanly from today without affecting subsequent saves or tests.
+     */
+    fun shouldRunLegacyCashClosingCleanup(): Boolean {
+        return try {
+            val marker = File(context.filesDir, "db_cleared_legacy_cash_closings_v1.txt")
+            if (marker.exists()) {
+                false
+            } else {
+                marker.writeText("DONE")
+                true
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error checking legacy cash closing cleanup marker", e)
+            false
+        }
+    }
+
     companion object {
         private const val TAG = "PlantDataStorage"
     }

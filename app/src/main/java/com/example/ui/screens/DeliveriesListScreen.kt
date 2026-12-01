@@ -45,6 +45,7 @@ import com.example.ui.components.AiAlertDetailDialog
 import com.example.ui.components.BulkDeleteConfirmationDialog
 import com.example.ui.components.CardSelectionIndicator
 import com.example.ui.components.CompactFormTextField
+import com.example.ui.components.DeliveryFilterDialog
 import com.example.ui.components.EditMetadataBadge
 import com.example.ui.components.EditableDateField
 import com.example.ui.components.EditedItemBadge
@@ -64,6 +65,8 @@ import com.example.ui.components.aiAuditCardBorder
 import com.example.ui.components.aiAuditCardContainerColor
 import com.example.ui.components.formatDateAndExactTime
 import com.example.ui.theme.*
+import com.example.util.DeliveryFilterLogic
+import com.example.util.DeliveryPaymentFilter
 import com.example.util.PdfGenerator
 import com.example.viewmodel.WaterPlantViewModel
 import java.text.SimpleDateFormat
@@ -94,6 +97,7 @@ fun DeliveriesListScreen(
         }
     }
     val deliveries by viewModel.deliveries.collectAsState()
+    val customers by viewModel.customers.collectAsState()
     val bottleSizes by viewModel.bottleSizes.collectAsState()
     val payments by viewModel.payments.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
@@ -156,6 +160,16 @@ fun DeliveriesListScreen(
     var customEndDate by remember { mutableStateOf(todayStr) }
     var showCustomDateDialog by remember { mutableStateOf(false) }
 
+    // Customer + Payment Status (Paid / Unpaid / Due / Unpaid+Due) Filter state
+    var selectedCustomerId by remember { mutableStateOf<String?>(null) }
+    var selectedCustomerName by remember { mutableStateOf<String?>(null) }
+    var selectedPaymentFilters by remember { mutableStateOf<Set<DeliveryPaymentFilter>>(emptySet()) }
+    var showDeliveryFilterDialog by remember { mutableStateOf(false) }
+
+    val hasCustomerFilter = !selectedCustomerId.isNullOrBlank() || !selectedCustomerName.isNullOrBlank()
+    val activeExtraFilterCount = (if (hasCustomerFilter) 1 else 0) + (if (selectedPaymentFilters.isNotEmpty()) 1 else 0)
+    val hasExtraFilter = activeExtraFilterCount > 0
+
     val (filterStart, filterEnd) = remember(selectedFilter, todayStr, yesterdayStr, last7StartStr, last30StartStr, customStartDate, customEndDate) {
         when (selectedFilter) {
             DeliveryDateFilter.TODAY -> todayStr to todayStr
@@ -175,7 +189,7 @@ fun DeliveriesListScreen(
         }
     }
 
-    // Period-filtered deliveries for both the Number Board and the List below
+    // Period-filtered deliveries
     val periodDeliveries = remember(deliveries, selectedFilter, filterStart, filterEnd) {
         val base = if (selectedFilter == DeliveryDateFilter.ALL) {
             deliveries
@@ -185,26 +199,30 @@ fun DeliveriesListScreen(
         base.sortedWith(compareByDescending<Delivery> { it.date }.thenByDescending { it.createdAt }.thenByDescending { it.id })
     }
 
-    val filteredDeliveries = remember(periodDeliveries, searchQuery) {
-        if (searchQuery.isBlank()) periodDeliveries
-        else {
-            val q = searchQuery.trim().lowercase()
-            periodDeliveries.filter { del ->
-                del.customerName.lowercase().contains(q) ||
-                    del.deliveryNumber.lowercase().contains(q) ||
-                    del.customerArea.lowercase().contains(q) ||
-                    del.customerPhone.lowercase().contains(q)
-            }
-        }
+    // Fully filtered deliveries (Date + Customer + Paid/Unpaid/Due + Search) — drives BOTH Summary Dashboard and List
+    val filteredDeliveries = remember(
+        periodDeliveries,
+        selectedCustomerId,
+        selectedCustomerName,
+        selectedPaymentFilters,
+        searchQuery
+    ) {
+        DeliveryFilterLogic.filterDeliveries(
+            periodDeliveries = periodDeliveries,
+            selectedCustomerId = selectedCustomerId,
+            selectedCustomerName = selectedCustomerName,
+            selectedPaymentFilters = selectedPaymentFilters,
+            searchQuery = searchQuery
+        )
     }
 
     val activeSizes = remember(bottleSizes) { bottleSizes.filter { it.active } }
-    val totalFullDeliveredInSummary = remember(periodDeliveries) { periodDeliveries.sumOf { it.totalFullDelivered } }
-    val totalEmptyCollectedInSummary = remember(periodDeliveries) { periodDeliveries.sumOf { it.totalEmptyCollected } }
-    val totalAmountInSummary = remember(periodDeliveries) { periodDeliveries.sumOf { it.totalAmount } }
-    val creditCountInSummary = remember(periodDeliveries) {
-        periodDeliveries.count { it.totalAmount > 0 && it.paymentCollected < it.totalAmount }
-    }
+    val summaryMetrics = remember(filteredDeliveries) { DeliveryFilterLogic.computeSummary(filteredDeliveries) }
+    val totalFullDeliveredInSummary = summaryMetrics.totalFullDelivered
+    val totalEmptyCollectedInSummary = summaryMetrics.totalEmptyCollected
+    val totalAmountInSummary = summaryMetrics.totalAmount
+    val totalCreditDueInSummary = summaryMetrics.totalCreditDue
+    val creditCountInSummary = summaryMetrics.creditOrderCount
 
     LazyColumn(
         state = listState,
@@ -280,39 +298,87 @@ fun DeliveriesListScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.LocalShipping,
-                                contentDescription = null,
-                                tint = WaterCyanBright,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "$activeFilterTitle Summary",
-                                color = Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.LocalShipping,
+                                    contentDescription = null,
+                                    tint = WaterCyanBright,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "$activeFilterTitle Summary",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (hasExtraFilter) {
+                                val filterSummaryParts = buildList {
+                                    if (!selectedCustomerName.isNullOrBlank()) add(selectedCustomerName!!)
+                                    if (selectedPaymentFilters.isNotEmpty()) {
+                                        add(DeliveryFilterLogic.formatActivePaymentFilterLabel(selectedPaymentFilters))
+                                    }
+                                }
+                                Text(
+                                    text = filterSummaryParts.joinToString(" • "),
+                                    color = WaterCyanBright,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 22.dp)
+                                )
+                            }
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = WaterAqua.copy(alpha = 0.25f)
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = "${periodDeliveries.size} Orders • Rs. ${totalAmountInSummary.toInt()}",
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = WaterMint,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = WaterAqua.copy(alpha = 0.25f)
+                            ) {
+                                Text(
+                                    text = "${filteredDeliveries.size} Orders • Rs. ${totalAmountInSummary.toInt()}",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = WaterMint,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (totalCreditDueInSummary > 0.01) {
+                                    WarningAmber.copy(alpha = 0.22f)
+                                } else {
+                                    WaterMint.copy(alpha = 0.14f)
+                                },
+                                modifier = Modifier.testTag("delivery_summary_total_due")
+                            ) {
+                                Text(
+                                    text = "Credit / Due: Rs. ${totalCreditDueInSummary.toInt()}",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (totalCreditDueInSummary > 0.01) WarningAmber else WaterMint,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
+                                )
+                            }
                         }
                     }
 
@@ -363,7 +429,7 @@ fun DeliveriesListScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         activeSizes.forEachIndexed { idx, size ->
-                            val qtyForSize = periodDeliveries.sumOf { del ->
+                            val qtyForSize = filteredDeliveries.sumOf { del ->
                                 del.items.filter { it.bottleSizeId == size.id }.sumOf { it.quantity }
                             }
                             SmartSizeBadge(
@@ -420,30 +486,40 @@ fun DeliveriesListScreen(
                         Spacer(modifier = Modifier.weight(1f))
                     }
 
-                    if (canApprovePayment || canDeleteDelivery) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelectionMode) WaterNavyPrimary else Color.White,
-                            shadowElevation = 1.dp,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clickable {
-                                    if (isSelectionMode) {
-                                        isSelectionMode = false
-                                        selectedDeliveryIds = emptySet()
-                                    } else {
-                                        isSelectionMode = true
-                                    }
+                    // Compact Filter Button (exact same 40.dp size in place of old multi-select button)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (hasExtraFilter) WaterNavyPrimary else Color.White,
+                        shadowElevation = 1.dp,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clickable { showDeliveryFilterDialog = true }
+                            .testTag("delivery_filter_toggle_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.FilterList,
+                                contentDescription = "Filter Deliveries",
+                                tint = if (hasExtraFilter) Color.White else WaterNavyPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            if (activeExtraFilterCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 4.dp, end = 4.dp)
+                                        .size(14.dp)
+                                        .background(WarningAmber, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "$activeExtraFilterCount",
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = WaterNavyDark,
+                                        lineHeight = 8.sp
+                                    )
                                 }
-                                .testTag("delivery_multiselect_toggle_btn")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isSelectionMode) Icons.Default.Close else Icons.Default.Checklist,
-                                    contentDescription = "Select Multiple Deliveries",
-                                    tint = if (isSelectionMode) Color.White else WaterNavyPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
                             }
                         }
                     }
@@ -468,6 +544,109 @@ fun DeliveriesListScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                    }
+                }
+
+                // Active Customer / Payment Filter Chips Strip
+                AnimatedVisibility(
+                    visible = hasExtraFilter,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasCustomerFilter) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = WaterNavyPrimary.copy(alpha = 0.1f),
+                                border = BorderStroke(0.8.dp, WaterNavyPrimary.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .clickable {
+                                        selectedCustomerId = null
+                                        selectedCustomerName = null
+                                    }
+                                    .testTag("active_filter_chip_customer")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Person,
+                                        contentDescription = null,
+                                        tint = WaterNavyPrimary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = selectedCustomerName ?: "Customer",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = WaterNavyPrimary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Remove customer filter",
+                                        tint = WaterNavyPrimary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (selectedPaymentFilters.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = WarningOrangeLight,
+                                border = BorderStroke(0.8.dp, WarningOrange.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .clickable { selectedPaymentFilters = emptySet() }
+                                    .testTag("active_filter_chip_payment")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = DeliveryFilterLogic.formatActivePaymentFilterLabel(selectedPaymentFilters),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF9A3412),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Remove status filter",
+                                        tint = Color(0xFF9A3412),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Reset",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ErrorRed,
+                            modifier = Modifier
+                                .clickable {
+                                    selectedCustomerId = null
+                                    selectedCustomerName = null
+                                    selectedPaymentFilters = emptySet()
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .testTag("delivery_filter_reset_inline")
+                        )
                     }
                 }
 
@@ -583,7 +762,11 @@ fun DeliveriesListScreen(
         if (filteredDeliveries.isEmpty()) {
             item {
                 EmptyDeliverySectionCard(
-                    message = "No deliveries found for ${selectedFilter.label} (اس دوران کی کوئی ڈیلیوری نہیں)"
+                    message = if (hasExtraFilter) {
+                        "No deliveries match the active filter (منتخب فلٹر کے مطابق کوئی ڈیلیوری نہیں ملی)"
+                    } else {
+                        "No deliveries found for ${selectedFilter.label} (اس دوران کی کوئی ڈیلیوری نہیں)"
+                    }
                 )
             }
         } else {
@@ -892,7 +1075,9 @@ fun DeliveriesListScreen(
             settings = aiSettings,
             onToggleLanguage = { viewModel.toggleAiLanguage() },
             onApplyFix = { alert -> viewModel.applyAiAlertFix(alert) },
-            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onAllowOnce = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ONE_TIME) },
+            onAlwaysAllowRule = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ALWAYS_RULE) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ONE_TIME) },
             onDismiss = { activeAiAlert = null }
         )
     }
@@ -1481,6 +1666,23 @@ fun DeliveriesListScreen(
                 selectedFilter = DeliveryDateFilter.CUSTOM
                 showCustomDateDialog = false
             }
+        )
+    }
+
+    if (showDeliveryFilterDialog) {
+        DeliveryFilterDialog(
+            periodDeliveries = periodDeliveries,
+            customers = customers,
+            initialCustomerId = selectedCustomerId,
+            initialCustomerName = selectedCustomerName,
+            initialPaymentFilters = selectedPaymentFilters,
+            onApply = { custId, custName, payFilters ->
+                selectedCustomerId = custId
+                selectedCustomerName = custName
+                selectedPaymentFilters = payFilters
+                showDeliveryFilterDialog = false
+            },
+            onDismiss = { showDeliveryFilterDialog = false }
         )
     }
 }

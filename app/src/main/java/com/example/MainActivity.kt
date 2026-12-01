@@ -11,12 +11,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import com.example.util.TransactionNotificationHelper
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -32,12 +36,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ai.configureAppCheck
 import com.example.auth.GoogleSignInHelper
 import com.example.data.AppUpdateChecker
 import com.example.model.AiAlertItem
 import com.example.model.AiFixActionType
+import com.example.model.AutoUpdateSchedule
 import com.example.model.Customer
+import kotlinx.coroutines.delay
 import com.example.ui.components.AabLogoWatermarkOverlay
 import com.example.ui.components.AabTopAppBar
 import com.example.ui.components.AiAlertsInsightsDialog
@@ -76,7 +85,7 @@ enum class AppScreen(val title: String, val urduTitle: String, val icon: ImageVe
     USER_MANAGEMENT("Staff Login Accounts", "عملہ لاگ ان", Icons.Default.AdminPanelSettings),
     BACKUP_RESTORE("Backup & Restore", "بیک اپ اور بحالی", Icons.Default.CloudSync),
     AUDIT_HISTORY("Audit Trail", "آڈٹ ریکارڈ", Icons.Default.History),
-    SYNC_CENTER("Sync & Branches", "سنک و برانچز", Icons.Default.CloudDone),
+    SYNC_CENTER("Sync & Updates", "سنک اور اپڈیٹس", Icons.Default.CloudDone),
     APPROVALS("Approvals", "منظوریاں", Icons.Default.FactCheck)
 }
 
@@ -98,26 +107,38 @@ class MainActivity : ComponentActivity() {
 
             MyApplicationTheme(darkTheme = false) {
                 var isAuthenticated by remember { mutableStateOf(viewModel.isUserLoggedIn()) }
+                var showBrandSplash by rememberSaveable { mutableStateOf(true) }
 
-                if (!isAuthenticated) {
-                    AuthScreen(
-                        viewModel = viewModel,
-                        onAuthSuccess = { isAuthenticated = true }
-                    )
-                } else {
-                    MainAppScaffold(
-                        viewModel = viewModel,
-                        onLogout = {
-                            GoogleSignInHelper.clearAndSignOut(
-                                credentialManager = credentialManager,
-                                scope = coroutineScope,
-                                onComplete = {
-                                    viewModel.logout()
-                                    isAuthenticated = false
-                                }
-                            )
-                        }
-                    )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (!isAuthenticated) {
+                        AuthScreen(
+                            viewModel = viewModel,
+                            onAuthSuccess = { isAuthenticated = true }
+                        )
+                    } else {
+                        MainAppScaffold(
+                            viewModel = viewModel,
+                            onLogout = {
+                                GoogleSignInHelper.clearAndSignOut(
+                                    credentialManager = credentialManager,
+                                    scope = coroutineScope,
+                                    onComplete = {
+                                        viewModel.logout()
+                                        isAuthenticated = false
+                                    }
+                                )
+                            }
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showBrandSplash,
+                        exit = fadeOut(animationSpec = tween(durationMillis = 260))
+                    ) {
+                        BrandSplashScreen(
+                            onFinished = { showBrandSplash = false }
+                        )
+                    }
                 }
             }
         }
@@ -178,9 +199,13 @@ fun MainAppScaffold(
         viewModel.hasPermission(com.example.model.AppModule.STAFF_MANAGEMENT, com.example.model.PermissionAction.MANAGE)
     val notificationsEnabled by viewModel.notificationsEnabled.collectAsState()
     val aiSettings by viewModel.aiSettings.collectAsState()
+    val gestureSettings by viewModel.gestureSettings.collectAsState()
     val allAiAlerts by viewModel.allAiAlerts.collectAsState()
     val onlineAiState by viewModel.onlineAiState.collectAsState()
+    val aiChatMessages by viewModel.aiChatMessages.collectAsState()
+    val isAiChatStreaming by viewModel.isAiChatStreaming.collectAsState()
     val customers by viewModel.customers.collectAsState()
+    val isAdmin = currentUser.isSuperAdmin || currentUser.role == com.example.model.UserRole.ADMIN
 
     val permittedNavItems = remember(
         currentUser,
@@ -229,7 +254,9 @@ fun MainAppScaffold(
     var activeCustomerForAction by remember { mutableStateOf<Customer?>(null) }
     var tabReselectCounter by remember { mutableStateOf(0) }
     var showAiInsightsPanel by remember { mutableStateOf(false) }
-    var settingsInitialTab by remember { mutableStateOf(SettingsSubTab.AI) }
+    var settingsInitialTab by remember(isAdmin) {
+        mutableStateOf(if (isAdmin) SettingsSubTab.AI else SettingsSubTab.GENERAL)
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -238,6 +265,39 @@ fun MainAppScaffold(
             snackbarHostState.showSnackbar(feedbackMessage!!)
             viewModel.clearFeedback()
         }
+    }
+
+    // Automatic App Update Checker: runs silently on launch, when internet reconnects, or when schedule changes
+    LaunchedEffect(isDeviceOnline, gestureSettings.autoUpdateSchedule) {
+        if (isDeviceOnline && gestureSettings.autoUpdateSchedule != AutoUpdateSchedule.OFF) {
+            viewModel.checkForAppUpdate(force = false)
+        }
+    }
+
+    // Periodic foreground check (every 30 mins) for always-open plant phones/tablets — respects Daily / Weekly / Har Launch schedule
+    LaunchedEffect(gestureSettings.autoUpdateSchedule) {
+        if (gestureSettings.autoUpdateSchedule == AutoUpdateSchedule.OFF) return@LaunchedEffect
+        while (true) {
+            delay(30L * 60L * 1000L)
+            if (viewModel.isDeviceOnline.value) {
+                viewModel.checkForAppUpdate(force = false)
+            }
+        }
+    }
+
+    // Check automatically whenever app returns to foreground (e.g. next day or next week without restarting)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, gestureSettings.autoUpdateSchedule) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                gestureSettings.autoUpdateSchedule != AutoUpdateSchedule.OFF &&
+                viewModel.isDeviceOnline.value
+            ) {
+                viewModel.checkForAppUpdate(force = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun navigateTo(screen: AppScreen) {
@@ -588,7 +648,7 @@ fun MainAppScaffold(
                                 val opened = AppUpdateChecker.openUpdateUrl(context, updateInfo.downloadUrl)
                                 if (!opened) {
                                     coroutineScope.launch {
-                                        snackbarHostState.showSnackbar("Unable to open update link. Check URL in Sync & Branches.")
+                                        snackbarHostState.showSnackbar("Unable to open update link. Check URL in Sync & Updates.")
                                     }
                                 }
                             },
@@ -799,15 +859,24 @@ fun MainAppScaffold(
             alerts = allAiAlerts,
             settings = aiSettings,
             onlineAiState = onlineAiState,
+            isAdmin = isAdmin,
+            chatMessages = aiChatMessages,
+            isChatStreaming = isAiChatStreaming,
+            spellCheckEnabled = gestureSettings.spellCheckEnabled,
             onToggleLanguage = { viewModel.toggleAiLanguage() },
             onRunOnlineAnalysis = { viewModel.runOnlineAiAnalysis() },
+            onSendChatMessage = { q -> viewModel.sendAiChatMessage(q) },
+            onClearChat = { viewModel.clearAiChat() },
             onApplyFix = { alert -> handleAiFixAction(alert) },
-            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert, com.example.model.AiExceptionScope.ONE_TIME) },
+            onMarkAsLearnedScoped = { alert, scope -> viewModel.ignoreAiAlertException(alert, scope) },
             onOpenAiSettings = {
-                showAiInsightsPanel = false
-                settingsInitialTab = SettingsSubTab.AI
-                screenStack = listOf(homeTab, AppScreen.SETTINGS)
-                currentScreen = AppScreen.SETTINGS
+                if (isAdmin) {
+                    showAiInsightsPanel = false
+                    settingsInitialTab = SettingsSubTab.AI
+                    screenStack = listOf(homeTab, AppScreen.SETTINGS)
+                    currentScreen = AppScreen.SETTINGS
+                }
             },
             onDismiss = { showAiInsightsPanel = false }
         )

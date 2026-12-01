@@ -85,14 +85,44 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
     val availableAppUpdate = repository.availableAppUpdate
     val isCheckingAppUpdate = repository.isCheckingAppUpdate
     val appUpdateStatusMessage = repository.appUpdateStatusMessage
+    val lastUpdateCheckMillis = repository.lastUpdateCheckMillis
     val seenRecordKeys = repository.seenRecordKeys
     val aiSettings = repository.aiSettings
     val gestureSettings = repository.gestureSettings
     val transactionViews = repository.transactionViews
 
+    private var voiceManagerInstance: com.example.util.VoiceConfirmationManager? = null
+    private fun getVoiceManager(): com.example.util.VoiceConfirmationManager {
+        return voiceManagerInstance ?: com.example.util.VoiceConfirmationManager(getApplication()).also {
+            voiceManagerInstance = it
+        }
+    }
+
+    private fun speakIfVoiceEnabled(action: com.example.util.VoiceConfirmationManager.() -> Unit) {
+        if (gestureSettings.value.voiceConfirmationEnabled) {
+            getVoiceManager().action()
+        }
+    }
+
+    fun testVoiceConfirmation() {
+        getVoiceManager().speakTestVoice()
+        _userFeedbackMessage.value = "Pakistani male voice test chalu hai..."
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        voiceManagerInstance?.shutdown()
+        voiceManagerInstance = null
+    }
+
     private val onlineAiAdvisor by lazy { com.example.ai.OnlineAiAdvisorService() }
     private val _onlineAiState = MutableStateFlow<OnlineAiState>(OnlineAiState.Idle)
     val onlineAiState: StateFlow<OnlineAiState> = _onlineAiState.asStateFlow()
+
+    private val _aiChatMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
+    val aiChatMessages: StateFlow<List<AiChatMessage>> = _aiChatMessages.asStateFlow()
+    private val _isAiChatStreaming = MutableStateFlow(false)
+    val isAiChatStreaming: StateFlow<Boolean> = _isAiChatStreaming.asStateFlow()
 
     val offlineAiAlerts: StateFlow<List<AiAlertItem>> = merge(
         repository.deliveries.map { Unit },
@@ -444,6 +474,10 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         repository.checkForAppUpdate(force = force)
     }
 
+    fun setAutoUpdateSchedule(schedule: AutoUpdateSchedule) {
+        repository.setAutoUpdateSchedule(schedule)
+    }
+
     fun publishAppRelease(
         versionCode: Int,
         versionName: String,
@@ -583,6 +617,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
     fun addCustomer(customer: Customer): String {
         val newId = repository.addCustomer(customer)
         _userFeedbackMessage.value = "Customer ${customer.name} saved!"
+        speakIfVoiceEnabled { speakCustomerAdded(customer.name) }
         return newId
     }
 
@@ -659,6 +694,8 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             discount = discount
         )
         _userFeedbackMessage.value = "Delivery $delNum recorded! Invoice generated."
+        val custName = repository.customers.value.firstOrNull { it.id == customerId }?.name.orEmpty()
+        speakIfVoiceEnabled { speakDeliverySaved(custName) }
     }
 
     fun getUnpaidInvoicesForCustomer(customerId: String): List<Invoice> {
@@ -697,6 +734,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         } else {
             "Receipt ${payment.receiptNumber} generated! Allocated across invoices."
         }
+        speakIfVoiceEnabled { speakPaymentReceived(amount) }
         return payment
     }
 
@@ -731,6 +769,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             staffMemberName = staffMemberName
         )
         _userFeedbackMessage.value = "Expense voucher $voucher saved!"
+        speakIfVoiceEnabled { speakExpenseSaved(amount) }
     }
 
     fun recordExpenseWithMaterialRefill(
@@ -1048,6 +1087,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             "Difference Rs. ${closing.difference.toInt()} sent to Admin for approval."
         }
         _userFeedbackMessage.value = "Daily cash closing submitted. $diffText"
+        speakIfVoiceEnabled { speakCashClosingSaved() }
     }
 
     fun approveCashClosingDifference(closingId: String): Boolean {
@@ -1068,6 +1108,26 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             "Only Admin can reject cash closing differences."
         }
         return ok
+    }
+
+    fun deleteCashClosing(closingId: String): Boolean {
+        val ok = repository.deleteCashClosing(closingId)
+        _userFeedbackMessage.value = if (ok) {
+            "Past closing record deleted."
+        } else {
+            "Admin permission required to delete closing records."
+        }
+        return ok
+    }
+
+    fun clearPastCashClosings(beforeDate: String? = null): Int {
+        val count = repository.clearPastCashClosings(beforeDate)
+        _userFeedbackMessage.value = if (count > 0) {
+            "Cleared $count past closing record(s)."
+        } else {
+            "No past closing records to clear."
+        }
+        return count
     }
 
     fun updatePayment(payment: Payment): Boolean {
@@ -1618,8 +1678,11 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         return repository.generateCsvExport(collectionType)
     }
 
-    fun generateCompleteExcelExport(): java.io.File? {
-        return repository.generateCompleteExcelExport()
+    fun generateCompleteExcelExport(
+        fromDate: String? = null,
+        toDate: String? = null
+    ): java.io.File? {
+        return repository.generateCompleteExcelExport(fromDate = fromDate, toDate = toDate)
     }
 
     fun markDeliveryAsPaid(
@@ -1636,6 +1699,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             } else {
                 "Payment marked as paid for delivery."
             }
+            speakIfVoiceEnabled { speakPaymentReceived(amountPaid ?: 0.0) }
         }
         return success
     }
@@ -1661,6 +1725,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             date = date
         )
         _userFeedbackMessage.value = "Recorded $categoryName: Rs. ${amount.toInt()}"
+        speakIfVoiceEnabled { speakExpenseSaved(amount) }
         return exp
     }
 
@@ -2147,13 +2212,23 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         _userFeedbackMessage.value = "Customer cycle override removed"
     }
 
-    fun ignoreAiAlertException(alert: AiAlertItem) {
-        repository.ignoreAiAlertException(alert)
+    fun ignoreAiAlertException(
+        alert: AiAlertItem,
+        scope: AiExceptionScope = AiExceptionScope.ONE_TIME
+    ) {
+        repository.ignoreAiAlertException(alert, scope)
         val lang = aiSettings.value.language
-        _userFeedbackMessage.value = if (lang == AiLanguage.ROMAN_URDU) {
-            "AI ne seekh liya: ye alert ab dobara show nahi hoga."
-        } else {
-            "Marked as learned: this exception will be ignored."
+        _userFeedbackMessage.value = when (scope) {
+            AiExceptionScope.ONE_TIME -> if (lang == AiLanguage.ROMAN_URDU) {
+                "Sirf is record ke liye ijazat de di gayi. Baqi records normal check honge."
+            } else {
+                "Allowed for this record only. Other records remain monitored."
+            }
+            AiExceptionScope.ALWAYS_RULE -> if (lang == AiLanguage.ROMAN_URDU) {
+                "AI ne hamesha ke liye rule seekh liya: is qisam ka alert dobara nahi aayega."
+            } else {
+                "Learned as permanent rule: similar alerts will be ignored."
+            }
         }
     }
 
@@ -2166,6 +2241,78 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         val (ok, msg) = repository.applyAiAlertFix(alert)
         if (msg.isNotBlank()) _userFeedbackMessage.value = msg
         return ok
+    }
+
+    fun clearAiChat() {
+        _aiChatMessages.value = emptyList()
+    }
+
+    fun sendAiChatMessage(question: String) {
+        val trimmed = question.trim()
+        if (trimmed.isBlank() || _isAiChatStreaming.value) return
+        val settings = aiSettings.value
+        val userMsg = AiChatMessage(
+            id = "u_${System.currentTimeMillis()}",
+            isUser = true,
+            text = trimmed
+        )
+        val assistantId = "a_${System.currentTimeMillis() + 1}"
+        val priorHistory = _aiChatMessages.value
+        _aiChatMessages.value = priorHistory + userMsg + AiChatMessage(
+            id = assistantId,
+            isUser = false,
+            text = "",
+            isStreaming = true
+        )
+        _isAiChatStreaming.value = true
+
+        viewModelScope.launch {
+            try {
+                val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                val snapshot = com.example.ai.OnlineAiAdvisorService.buildCompactSnapshot(
+                    todayDateStr = today,
+                    customers = repository.customers.value,
+                    deliveries = repository.deliveries.value,
+                    payments = repository.payments.value,
+                    expenses = repository.expenses.value,
+                    todayCashSummary = repository.getDailyCashSummary(today),
+                    inventory = repository.inventory.value,
+                    factoryMaterials = repository.factoryMaterials.value,
+                    offlineAlerts = offlineAiAlerts.value,
+                    customRulesCount = settings.customKeywordRules.size + settings.customerCycleOverrides.size + settings.ignoredExceptions.size
+                )
+                val result = onlineAiAdvisor.streamChatReply(
+                    settings = settings,
+                    businessSnapshot = snapshot,
+                    history = priorHistory,
+                    userQuestion = trimmed,
+                    onChunk = { accumulated ->
+                        _aiChatMessages.value = _aiChatMessages.value.map { msg ->
+                            if (msg.id == assistantId) msg.copy(text = accumulated, isStreaming = true) else msg
+                        }
+                    }
+                )
+                result.fold(
+                    onSuccess = { finalText ->
+                        _aiChatMessages.value = _aiChatMessages.value.map { msg ->
+                            if (msg.id == assistantId) msg.copy(text = finalText, isStreaming = false, isError = false) else msg
+                        }
+                    },
+                    onFailure = { err ->
+                        val fallbackText = err.localizedMessage ?: if (settings.language == AiLanguage.ROMAN_URDU) {
+                            "AI se rabta nahi ho saka. Internet ya Hybrid Mode check karein."
+                        } else {
+                            "Could not reach Gemini AI. Check connection or Hybrid Mode."
+                        }
+                        _aiChatMessages.value = _aiChatMessages.value.map { msg ->
+                            if (msg.id == assistantId) msg.copy(text = fallbackText, isStreaming = false, isError = true) else msg
+                        }
+                    }
+                )
+            } finally {
+                _isAiChatStreaming.value = false
+            }
+        }
     }
 
     fun runOnlineAiAnalysis() {

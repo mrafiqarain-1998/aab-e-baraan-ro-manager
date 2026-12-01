@@ -213,18 +213,25 @@ class HybridAiEngineTest {
 
     @Test
     fun testAuditorInventoryProductionLeaksRateBugAndClosedInvoiceSafety() {
-        // 1. Inventory & production leak: 5,000 purchased, 6,000 issued AND 0 issued / 6,000 produced on another bottle
-        val size19 = BottleSize(id = "size_19l", name = "19L Bottle", usageType = BottleUsageType.MULTIPLE_TIME)
-        val size500 = BottleSize(id = "size_500ml", name = "500ml PET", usageType = BottleUsageType.ONE_TIME)
+        // 1. Inventory & production leak:
+        //    - Single-use 1.5L: 5,000 purchased, 6,000 issued -> MUST flag issued_exceeds_purchased
+        //    - Single-use 500ml: 5,000 purchased, 0 issued, 6,000 produced -> MUST flag production_without_issue & production_exceeds_stock
+        //    - Reusable 19L (MULTIPLE_TIME): 50 purchased, 200 issued -> MUST NOT trigger false leak alert
+        val size19 = BottleSize(id = "size_19l", name = "19L Bottle", capacityLitres = 19.0, usageType = BottleUsageType.MULTIPLE_TIME, isReturnableBottle = true)
+        val size15 = BottleSize(id = "size_1_5l", name = "1.5L PET", capacityLitres = 1.5, usageType = BottleUsageType.ONE_TIME, isReturnableBottle = false)
+        val size500 = BottleSize(id = "size_500ml", name = "500ml PET", capacityLitres = 0.5, usageType = BottleUsageType.ONE_TIME, isReturnableBottle = false)
         val inv19 = BottleInventory(bottleSizeId = "size_19l", sizeName = "19L Bottle", atPlantFull = 50, atPlantEmpty = 20)
+        val inv15 = BottleInventory(bottleSizeId = "size_1_5l", sizeName = "1.5L PET", atPlantFull = 50, atPlantEmpty = 20)
         val inv500 = BottleInventory(bottleSizeId = "size_500ml", sizeName = "500ml PET", atPlantFull = 100, atPlantEmpty = 20)
 
         val purchases = listOf(
-            BottlePurchaseRecord(id = "bp1", bottleSizeId = "size_19l", sizeName = "19L Bottle", quantity = 5000, date = "2026-11-20"),
+            BottlePurchaseRecord(id = "bp0", bottleSizeId = "size_19l", sizeName = "19L Bottle", quantity = 50, date = "2026-11-20"),
+            BottlePurchaseRecord(id = "bp1", bottleSizeId = "size_1_5l", sizeName = "1.5L PET", quantity = 5000, date = "2026-11-20"),
             BottlePurchaseRecord(id = "bp2", bottleSizeId = "size_500ml", sizeName = "500ml PET", quantity = 5000, date = "2026-11-20")
         )
         val issues = listOf(
-            BottleIssueSaleRecord(id = "bi1", bottleSizeId = "size_19l", bottleSizeName = "19L Bottle", quantity = 6000, date = "2026-11-25")
+            BottleIssueSaleRecord(id = "bi0", bottleSizeId = "size_19l", bottleSizeName = "19L Bottle", quantity = 200, date = "2026-11-25"),
+            BottleIssueSaleRecord(id = "bi1", bottleSizeId = "size_1_5l", bottleSizeName = "1.5L PET", quantity = 6000, date = "2026-11-25")
         )
         val refills = listOf(
             BottleRefillRecord(id = "br1", bottleSizeId = "size_500ml", sizeName = "500ml PET", quantityFilled = 6000, date = "2026-11-26")
@@ -297,8 +304,8 @@ class HybridAiEngineTest {
             baseInput(
                 customers = listOf(cust),
                 deliveries = listOf(openWrongRateDel, closedOldDel, mathBrokenDel),
-                bottleSizes = listOf(size19, size500),
-                inventory = listOf(inv19, inv500),
+                bottleSizes = listOf(size19, size15, size500),
+                inventory = listOf(inv19, inv15, inv500),
                 bottlePurchases = purchases,
                 bottleIssueSales = issues,
                 bottleRefills = refills,
@@ -310,7 +317,8 @@ class HybridAiEngineTest {
             )
         )
 
-        assertNotNull("Expected issued > purchased leak", alerts.find { it.ruleKey == "issued_exceeds_purchased" && it.targetId == "size_19l" })
+        assertNull("Reusable 19L bottle must NOT be flagged as issued_exceeds_purchased", alerts.find { it.ruleKey == "issued_exceeds_purchased" && it.targetId == "size_19l" })
+        assertNotNull("Expected issued > purchased leak on single-use 1.5L", alerts.find { it.ruleKey == "issued_exceeds_purchased" && it.targetId == "size_1_5l" })
         assertNotNull("Expected production without issue leak", alerts.find { it.ruleKey == "production_without_issue" && it.targetId == "size_500ml" })
         assertNotNull("Expected production > purchased leak", alerts.find { it.ruleKey == "production_exceeds_stock" && it.targetId == "size_500ml" })
 

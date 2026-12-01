@@ -1811,19 +1811,21 @@ internal fun InventoryExpenseFormDialog(
                             if (onAddNewMaterial != null || onAddNewBottleSize != null) {
                                 Surface(
                                     onClick = { addNewItemForRowKey = row.rowKey },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = WaterSkyButton,
-                                    border = BorderStroke(1.dp, WaterBlueMedium.copy(alpha = 0.5f)),
+                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                    color = WaterNavyPrimary,
+                                    border = BorderStroke(1.5.dp, WaterCyanBright.copy(alpha = 0.7f)),
+                                    shadowElevation = 2.dp,
                                     modifier = Modifier
-                                        .height(42.dp)
+                                        .size(34.dp)
                                         .testTag("btn_add_new_inv_item_$index")
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Default.Add, contentDescription = "Add New Item", tint = WaterSkyButtonContent, modifier = Modifier.size(14.dp))
-                                        Text("New", fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = WaterSkyButtonContent, maxLines = 1, softWrap = false)
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = "Add New Item",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
                             }
@@ -1930,9 +1932,11 @@ internal fun InventoryExpenseFormDialog(
                 }
             }
 
-            // Small "+" Button right below item rows to add another item
+            // Compact Centered Iconic Square Button to add another inventory item row
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
                 horizontalArrangement = Arrangement.Center
             ) {
                 Surface(
@@ -1940,26 +1944,20 @@ internal fun InventoryExpenseFormDialog(
                         nextRowKey += 1L
                         lineItems = lineItems + InventoryLineDraft(rowKey = nextRowKey)
                     },
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = WaterSkyLight,
-                    border = BorderStroke(1.dp, WaterBlueMedium.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.2.dp, WaterNavyPrimary.copy(alpha = 0.45f)),
+                    shadowElevation = 2.dp,
                     modifier = Modifier
-                        .height(30.dp)
+                        .size(40.dp)
                         .testTag("btn_add_another_inv_item")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "Add Another Item", tint = WaterNavyPrimary, modifier = Modifier.size(15.dp))
-                        Text(
-                            text = "Add Another Item (+ مزید آئٹم)",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = WaterNavyPrimary,
-                            maxLines = 1,
-                            softWrap = false
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.PlaylistAdd,
+                            contentDescription = "Add Another Item",
+                            tint = WaterNavyPrimary,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }

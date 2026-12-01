@@ -485,7 +485,9 @@ fun CustomerListScreen(
                     viewModel.applyAiAlertFix(alert)
                 }
             },
-            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onAllowOnce = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ONE_TIME) },
+            onAlwaysAllowRule = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ALWAYS_RULE) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ONE_TIME) },
             onDismiss = { activeAiAlert = null }
         )
     }

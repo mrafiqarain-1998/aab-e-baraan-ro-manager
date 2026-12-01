@@ -44,8 +44,43 @@ object ExcelExportGenerator {
         roTransactions: List<RoItemTransaction>,
         cashClosings: List<CashClosing>,
         securityDeposits: List<SecurityDepositTransaction>,
-        userAccounts: List<UserAccount>
+        userAccounts: List<UserAccount>,
+        fromDate: String? = null,
+        toDate: String? = null
     ): File {
+        val cleanFrom = fromDate?.trim()?.takeIf { it.length >= 10 }?.take(10)
+        val cleanTo = toDate?.trim()?.takeIf { it.length >= 10 }?.take(10)
+        val hasDateFilter = cleanFrom != null || cleanTo != null
+
+        fun matchesDate(rawDate: String): Boolean {
+            if (!hasDateFilter) return true
+            val d = rawDate.trim().take(10)
+            if (d.length < 10) return false
+            if (cleanFrom != null && d < cleanFrom) return false
+            if (cleanTo != null && d > cleanTo) return false
+            return true
+        }
+
+        val deliveries = deliveries.filter { matchesDate(it.date) }
+        val payments = payments.filter { matchesDate(it.date) }
+        val invoices = invoices.filter { matchesDate(it.date) }
+        val expenses = expenses.filter { matchesDate(it.date) }
+        val bottleRefills = bottleRefills.filter { matchesDate(it.date) }
+        val bottlePurchases = bottlePurchases.filter { matchesDate(it.date) }
+        val bottleIssueSales = bottleIssueSales.filter { matchesDate(it.date) }
+        val materialTransactions = materialTransactions.filter { matchesDate(it.date) }
+        val roTransactions = roTransactions.filter { matchesDate(it.date) }
+        val cashClosings = cashClosings.filter { matchesDate(it.date) }
+        val securityDeposits = securityDeposits.filter { matchesDate(it.date) }
+
+        val periodLabel = when {
+            cleanFrom != null && cleanTo != null && cleanFrom == cleanTo -> cleanFrom
+            cleanFrom != null && cleanTo != null -> "$cleanFrom to $cleanTo"
+            cleanFrom != null -> "From $cleanFrom onwards"
+            cleanTo != null -> "Up to $cleanTo"
+            else -> "All Time (Complete History)"
+        }
+
         val nowFormatted = SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.getDefault()).format(Date())
 
         val totalSales = deliveries.sumOf { it.totalAmount }
@@ -69,7 +104,8 @@ object ExcelExportGenerator {
             name = "Summary",
             headers = listOf("Metric", "Value", "Details / Notes"),
             rows = listOf(
-                listOf("Report Title", "Aab-e-Baraan RO Drinking Water Plant - Complete Records", "All Tabs Combined Export"),
+                listOf("Report Title", "Aab-e-Baraan RO Drinking Water Plant - Complete Records", if (hasDateFilter) "Date Filtered Export" else "All Tabs Combined Export"),
+                listOf("Date Filter / Period", periodLabel, if (hasDateFilter) "Dated sheets filtered strictly by this range" else "Includes all recorded history"),
                 listOf("Exported At", nowFormatted, "Exported By: $exportedBy"),
                 listOf("Total Customers", customers.size, "Active: ${customers.count { it.active }}, Inactive: ${customers.count { !it.active }}"),
                 listOf("Customers Missing Details", customers.count { it.hasMissingDetails }, "Incomplete profile details"),
@@ -80,7 +116,7 @@ object ExcelExportGenerator {
                 listOf("Total Delivery Sales (Rs.)", totalSales, "Spot Payment Collected on Delivery: Rs. ${totalDeliveryCash.toInt()}"),
                 listOf("Total Payments Recorded (Rs.)", totalPayments, "${payments.size} receipts (Pending Clear: ${payments.count { !it.isAcknowledged }})"),
                 listOf("Total Expenses (Rs.)", totalExpenses, "OPEX: Rs. ${totalOpex.toInt()} | CAPEX: Rs. ${totalCapex.toInt()} | Unverified: ${expenses.count { !it.isAcknowledged || !it.isApprovedByOwner }}"),
-                listOf("Net Operating Profit (Sales - Expenses)", totalSales - totalExpenses, "Accrual basis across all recorded data"),
+                listOf("Net Operating Profit (Sales - Expenses)", totalSales - totalExpenses, "Accrual basis for selected period"),
                 listOf("Total Bottle Stock - Plant Full", totalPlantFull, "${bottleSizes.size} bottle sizes configured"),
                 listOf("Total Bottle Stock - Plant Empty", totalPlantEmpty, "Ready for refilling"),
                 listOf("Total Bottles With Customers", totalWithCustomers, "${customerAllocations.size} active allocation records"),

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,20 +41,16 @@ fun SyncAndUpdatesScreen(viewModel: WaterPlantViewModel) {
     val isSyncFlushing by viewModel.isSyncFlushing.collectAsState()
     val syncQueueItems by viewModel.syncQueueItems.collectAsState()
     val syncConflicts by viewModel.syncConflicts.collectAsState()
-    val plantBranches by viewModel.plantBranches.collectAsState()
-    val activePlantId by viewModel.activePlantId.collectAsState()
     val appReleaseInfo by viewModel.appReleaseInfo.collectAsState()
     val availableAppUpdate by viewModel.availableAppUpdate.collectAsState()
     val isCheckingAppUpdate by viewModel.isCheckingAppUpdate.collectAsState()
     val appUpdateStatusMessage by viewModel.appUpdateStatusMessage.collectAsState()
+    val lastUpdateCheckMillis by viewModel.lastUpdateCheckMillis.collectAsState()
+    val gestureSettings by viewModel.gestureSettings.collectAsState()
     val notificationsEnabled by viewModel.notificationsEnabled.collectAsState()
     val context = LocalContext.current
 
-    val canManageSettings = viewModel.hasPermission(AppModule.SETTINGS, PermissionAction.MANAGE)
-    val canSwitchBranch = currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN || currentUser.assignedBranchIds.size > 1
-
     var queueFilter by remember { mutableStateOf<SyncQueueStatus?>(null) }
-    var showAddBranchDialog by remember { mutableStateOf(false) }
     var showUpdateSettings by remember { mutableStateOf(false) }
     var showManualLinkFields by remember { mutableStateOf(false) }
     var githubRepoInput by remember(appReleaseInfo?.githubRepo) {
@@ -461,6 +458,100 @@ fun SyncAndUpdatesScreen(viewModel: WaterPlantViewModel) {
                         }
                     }
 
+                    // Auto Update Check Schedule (Daily / Weekly / Every Launch / Manual)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = WaterSkySurface,
+                        border = BorderStroke(1.dp, BorderLight),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = WaterNavyPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Auto Check (خودکار چیک)",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = WaterNavyDark
+                                    )
+                                }
+                                Text(
+                                    text = "Last: ${AppUpdateChecker.formatLastCheckedLabel(lastUpdateCheckMillis)}",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextSecondaryDark
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                AutoUpdateSchedule.entries.forEach { option ->
+                                    val selected = gestureSettings.autoUpdateSchedule == option
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (selected) WaterNavyPrimary else Color.White,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) WaterNavyPrimary else BorderLight
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { viewModel.setAutoUpdateSchedule(option) }
+                                            .testTag("sync_auto_update_${option.name.lowercase()}")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 3.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                text = option.label,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (selected) Color.White else WaterNavyDark,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = option.urduLabel,
+                                                fontSize = 8.sp,
+                                                color = if (selected) Color.White.copy(alpha = 0.85f) else TextSecondaryDark,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                text = if (gestureSettings.autoUpdateSchedule == AutoUpdateSchedule.OFF) {
+                                    "Auto-check band hai. Sirf 'Check Update' click karne par check hoga."
+                                } else {
+                                    "Auto-check ${gestureSettings.autoUpdateSchedule.label} active hai — nayi update aate hi screen par khud banner show ho jayega."
+                                },
+                                fontSize = 9.sp,
+                                color = if (gestureSettings.autoUpdateSchedule == AutoUpdateSchedule.OFF) TextMuted else SuccessGreen,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -641,81 +732,6 @@ fun SyncAndUpdatesScreen(viewModel: WaterPlantViewModel) {
             }
         }
 
-        // 2. Multi-Branch Plant Selector & Management
-        item {
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, BorderLight),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Centralized Plant Branches (${plantBranches.size})",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = WaterNavyDark
-                            )
-                            Text(
-                                text = "Active Branch ID: $activePlantId",
-                                fontSize = 10.sp,
-                                color = TextSecondaryDark
-                            )
-                        }
-                        if (canManageSettings) {
-                            FilledTonalButton(
-                                onClick = { showAddBranchDialog = true },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(38.dp).testTag("add_plant_branch_btn")
-                            ) {
-                                Icon(Icons.Default.AddBusiness, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Add Branch", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        plantBranches.forEach { branch ->
-                            val selected = branch.id == activePlantId
-                            FilterChip(
-                                selected = selected,
-                                enabled = canSwitchBranch || selected,
-                                onClick = {
-                                    if (!selected) {
-                                        viewModel.switchActivePlantBranch(branch.id)
-                                    }
-                                },
-                                label = {
-                                    Text(
-                                        text = if (branch.city.isNotBlank()) "${branch.name} (${branch.city})" else branch.name,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                },
-                                leadingIcon = if (selected) {
-                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
-                                } else null,
-                                colors = waterFilterChipColors()
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
         // 4. Sync Conflicts Alert Section
         if (unresolvedConflicts.isNotEmpty()) {
             item {
@@ -827,73 +843,6 @@ fun SyncAndUpdatesScreen(viewModel: WaterPlantViewModel) {
                     group = group,
                     onRetry = { viewModel.retrySyncActionGroup(group.groupId) }
                 )
-            }
-        }
-    }
-
-    if (showAddBranchDialog) {
-        var bName by remember { mutableStateOf("") }
-        var bCity by remember { mutableStateOf("") }
-        var bCode by remember { mutableStateOf("") }
-        var err by remember { mutableStateOf<String?>(null) }
-
-        MobileFormDialog(
-            title = "Add Plant Branch",
-            subtitle = "Create shared plant branch under centralized database",
-            hasUnsavedChanges = bName.isNotBlank() || bCity.isNotBlank(),
-            onDismiss = { showAddBranchDialog = false },
-            footerContent = {
-                TextButton(onClick = { showAddBranchDialog = false }) {
-                    Text("Cancel", fontWeight = FontWeight.Bold)
-                }
-                Button(
-                    onClick = {
-                        if (bName.isBlank()) {
-                            err = "Branch name is required."
-                            return@Button
-                        }
-                        val ok = viewModel.addOrUpdatePlantBranch(
-                            PlantBranch(
-                                id = bCode.trim(),
-                                name = bName.trim(),
-                                city = bCity.trim(),
-                                isPrimary = false,
-                                active = true
-                            )
-                        )
-                        if (ok) showAddBranchDialog = false
-                    },
-                    colors = waterPrimaryButtonColors()
-                ) {
-                    Text("Save Branch", fontWeight = FontWeight.Bold)
-                }
-            }
-        ) {
-            OutlinedTextField(
-                value = bName,
-                onValueChange = { bName = it; err = null },
-                label = { Text("Branch Name*") },
-                placeholder = { Text("e.g. Aab e Baraan Lahore Branch") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = bCity,
-                onValueChange = { bCity = it },
-                label = { Text("City / Area") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = bCode,
-                onValueChange = { bCode = it },
-                label = { Text("Custom Plant ID (Optional)") },
-                placeholder = { Text("Auto-generated if blank") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (err != null) {
-                Text(err!!, color = ErrorRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

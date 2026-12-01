@@ -67,6 +67,107 @@ class OnlineAiAdvisorService {
         )
     }
 
+    private val chatModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                temperature = 0.55f
+            }
+        )
+    }
+
+    /**
+     * Real-time streaming Gemini 3.8 Flash assistant (ChatGPT / Gemini experience)
+     * grounded on the water plant's live financial, delivery, expense, udhaar, and inventory data.
+     */
+    suspend fun streamChatReply(
+        settings: AiSettings,
+        businessSnapshot: String,
+        history: List<AiChatMessage>,
+        userQuestion: String,
+        onChunk: (accumulatedText: String) -> Unit
+    ): Result<String> {
+        if (!settings.enabled || settings.mode != AiMode.HYBRID_ONLINE) {
+            return Result.failure(
+                IllegalStateException(
+                    if (settings.language == AiLanguage.ROMAN_URDU) {
+                        "Online AI Chat ke liye Hybrid Mode ON hona zaroori hai (Admin Settings > AI)."
+                    } else {
+                        "Hybrid Online Mode must be enabled to use Gemini Chat."
+                    }
+                )
+            )
+        }
+
+        val langPrompt = if (settings.language == AiLanguage.ROMAN_URDU) {
+            "Respond in natural, smart, friendly Pakistani Roman Urdu (mix clear English business terms like Cash, Profit, OPEX, CAPEX, Udhaar where natural). Use Rs. for Pakistani Rupees."
+        } else {
+            "Respond in crisp, authoritative business English with exact figures in Rs."
+        }
+
+        val conversationContext = history.takeLast(8).joinToString("\n") { msg ->
+            val speaker = if (msg.isUser) "Owner/Staff" else "AI Advisor"
+            "$speaker: ${msg.text}"
+        }
+
+        val fullPrompt = buildString {
+            appendLine("You are the Senior AI Business Partner (Accountant + Auditor + Operations Manager + CEO) for 'Aab e Baraan RO Water Plant' in Pakistan.")
+            appendLine("Be as sharp, helpful, structured, and accurate as Gemini / ChatGPT.")
+            appendLine("IMPORTANT DOMAIN FACTS:")
+            appendLine("- 19L and 12L bottles are MULTIPLE-TIME REUSABLE bottles: a fixed pool (e.g., 50 purchased) is returned and refilled hundreds of times; NEVER treat cumulative refills > purchased as a leak for reusable bottles.")
+            appendLine("- 500ml and 1.5L cartons/packets are ONE-TIME disposable bottles.")
+            appendLine("- Never suggest WhatsApp automation.")
+            appendLine("Language style: $langPrompt")
+            appendLine("Keep answers clear, structured with short bullet points when helpful, and always cite real numbers from the live plant snapshot below.")
+            appendLine()
+            appendLine("=== LIVE WATER PLANT DATA SNAPSHOT ===")
+            appendLine(businessSnapshot)
+            if (conversationContext.isNotBlank()) {
+                appendLine()
+                appendLine("=== RECENT CONVERSATION ===")
+                appendLine(conversationContext)
+            }
+            appendLine()
+            appendLine("=== USER QUESTION ===")
+            appendLine(userQuestion)
+        }
+
+        val accumulated = StringBuilder()
+        return try {
+            withTimeout(60_000L) {
+                chatModel.generateContentStream(fullPrompt).collect { chunk ->
+                    val piece = chunk.text.orEmpty()
+                    if (piece.isNotEmpty()) {
+                        accumulated.append(piece)
+                        onChunk(accumulated.toString())
+                    }
+                }
+            }
+            val finalOutput = accumulated.toString().trim()
+            if (finalOutput.isBlank()) {
+                Result.failure(IllegalStateException("AI returned an empty response. Please try again."))
+            } else {
+                Result.success(finalOutput)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "AI Chat timed out after 60s", e)
+            Result.failure(
+                IllegalStateException(
+                    if (settings.language == AiLanguage.ROMAN_URDU) {
+                        "AI jawab 60 seconds mein mukammal nahi ho saka. Internet check kar ke dobara poochain."
+                    } else {
+                        "AI response timed out after 60 seconds. Please retry."
+                    }
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "AI Chat failed", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun runDeepAnalysis(
         settings: AiSettings,
         businessSnapshotPrompt: String
@@ -98,6 +199,7 @@ class OnlineAiAdvisorService {
             appendLine("You are the Hybrid AI Business & Technical Advisor for 'Aab e Baraan RO Water Plant' in Pakistan.")
             appendLine("Language requirement: $languageInstruction")
             appendLine("Enabled roles to cover: ${enabledRoles.joinToString(", ")}. Do NOT suggest WhatsApp automation.")
+            appendLine("Domain rule: 19L & 12L bottles are multiple-time reusable; cumulative refills exceeding purchased count is normal for reusable bottles.")
             appendLine("Analyze the live operational snapshot below carefully. Cite exact figures, customer names, and issues from the data.")
             appendLine()
             appendLine("=== LIVE WATER PLANT SNAPSHOT ===")

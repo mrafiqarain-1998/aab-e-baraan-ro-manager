@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.AppUpdateChecker
 import com.example.model.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
@@ -54,22 +55,28 @@ fun SettingsScreen(
     onNavigateToBottleSizes: () -> Unit,
     onNavigateToApprovals: () -> Unit
 ) {
-    var activeSubTab by remember(initialSubTab) { mutableStateOf(initialSubTab) }
+    val currentUser by viewModel.currentUser.collectAsState()
+    val isAdmin = currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN
+
+    val availableTabs = remember(isAdmin, canManageStaff, canManageBackup) {
+        buildList {
+            // AI Settings configuration is Admin-only; all users still see Audit/Suggestions/Chat in the app.
+            if (isAdmin) add(SettingsSubTab.AI)
+            if (canManageStaff) add(SettingsSubTab.USERS)
+            if (canManageBackup) add(SettingsSubTab.BACKUP)
+            add(SettingsSubTab.SYNC)
+            add(SettingsSubTab.GENERAL)
+        }
+    }
+
+    var activeSubTab by remember(initialSubTab, availableTabs) {
+        mutableStateOf(if (initialSubTab in availableTabs) initialSubTab else availableTabs.first())
+    }
     val scrollState = rememberScrollState()
 
     LaunchedEffect(tabReselectCounter) {
         if (tabReselectCounter > 0) {
             scrollState.animateScrollTo(0)
-        }
-    }
-
-    val availableTabs = remember(canManageStaff, canManageBackup) {
-        buildList {
-            add(SettingsSubTab.AI)
-            if (canManageStaff) add(SettingsSubTab.USERS)
-            if (canManageBackup) add(SettingsSubTab.BACKUP)
-            add(SettingsSubTab.SYNC)
-            add(SettingsSubTab.GENERAL)
         }
     }
 
@@ -84,7 +91,7 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(WaterSkySurface)
     ) {
-        // Sub-Tab Strip
+        // Refined Material 3 Pill Sub-Tab Strip
         Surface(
             color = Color.White,
             shadowElevation = 2.dp,
@@ -94,23 +101,26 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 availableTabs.forEach { tab ->
                     val selected = activeSubTab == tab
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) WaterNavyPrimary else WaterSkyLight.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) WaterNavyPrimary else Color(0xFFF3F6FA),
+                        border = if (selected) null else BorderStroke(1.dp, BorderLight),
+                        shadowElevation = if (selected) 2.dp else 0.dp,
                         modifier = Modifier
-                            .height(36.dp)
+                            .height(40.dp)
                             .clickable { activeSubTab = tab }
                             .testTag("settings_subtab_${tab.name.lowercase()}")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
                                 imageVector = tab.icon,
@@ -120,10 +130,12 @@ fun SettingsScreen(
                             )
                             Text(
                                 text = tab.label,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                                 color = if (selected) Color.White else WaterNavyDark,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false,
+                                letterSpacing = 0.sp
                             )
                         }
                     }
@@ -706,20 +718,33 @@ private fun AiSettingsSubTab(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     settings.ignoredExceptions.forEach { ex ->
+                        val isPermanent = ex.scope == AiExceptionScope.ALWAYS_RULE
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(9.dp),
                             color = Color(0xFFF8FAFC),
                             border = BorderStroke(1.dp, BorderLight),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (isPermanent) Color(0xFFEDE7F6) else WaterSkyLight
+                                ) {
+                                    Text(
+                                        text = if (isPermanent) "ALWAYS" else "ONCE",
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (isPermanent) Color(0xFF5E35B1) else WaterNavyPrimary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                                 Text(
                                     text = ex.label,
-                                    fontSize = 10.sp,
+                                    fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = TextPrimaryDark,
                                     maxLines = 2,
@@ -728,7 +753,7 @@ private fun AiSettingsSubTab(
                                 )
                                 IconButton(
                                     onClick = { viewModel.removeAiIgnoredException(ex.id) },
-                                    modifier = Modifier.size(28.dp).testTag("ai_delete_exception_${ex.id}")
+                                    modifier = Modifier.size(30.dp).testTag("ai_delete_exception_${ex.id}")
                                 ) {
                                     Icon(Icons.Default.Restore, contentDescription = "Restore Alert", tint = WaterNavyPrimary, modifier = Modifier.size(16.dp))
                                 }
@@ -768,6 +793,176 @@ private fun GeneralSettingsSubTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Voice Confirmation & Smart Spell Check (Stored Locally • 0 Cloud Quota)
+        SettingsSectionCard(title = "Voice & Smart Typing (آواز اور املا)", icon = Icons.Default.RecordVoiceOver) {
+            ToggleRowItem(
+                title = "Voice Confirmation (Pakistani Male)",
+                subtitle = "Payment, delivery, expense aur customer save honay par Pakistani mardana awaaz mein tasdeeq bolay ga",
+                checked = gestureSettings.voiceConfirmationEnabled,
+                onCheckedChange = { enabled ->
+                    viewModel.updateGestureSettings { it.copy(voiceConfirmationEnabled = enabled) }
+                },
+                testTag = "settings_voice_confirmation_toggle"
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (gestureSettings.voiceConfirmationEnabled) "Status: ON (آن ہے)" else "Status: OFF (بند ہے)",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (gestureSettings.voiceConfirmationEnabled) SuccessGreen else TextMuted
+                )
+                OutlinedButton(
+                    onClick = { viewModel.testVoiceConfirmation() },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, WaterAqua),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("settings_test_voice_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VolumeUp,
+                        contentDescription = "Test Voice",
+                        tint = WaterNavyPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Test Voice (آواز چیک)",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = WaterNavyPrimary
+                    )
+                }
+            }
+
+            HorizontalDivider(color = BorderLight)
+
+            ToggleRowItem(
+                title = "Spell Check & Word Suggestions",
+                subtitle = "Typing ke dauran ghalat alfaz highlight karein aur sahi lafz ki suggestion chips dikhayein (املا کی درستی)",
+                checked = gestureSettings.spellCheckEnabled,
+                onCheckedChange = { enabled ->
+                    viewModel.updateGestureSettings { it.copy(spellCheckEnabled = enabled) }
+                },
+                testTag = "settings_spell_check_toggle"
+            )
+        }
+
+        val lastUpdateCheckMillis by viewModel.lastUpdateCheckMillis.collectAsState()
+        val isCheckingAppUpdate by viewModel.isCheckingAppUpdate.collectAsState()
+        val availableAppUpdate by viewModel.availableAppUpdate.collectAsState()
+        val isDeviceOnline by viewModel.isDeviceOnline.collectAsState()
+        SettingsSectionCard(title = "Auto App Update Check (خودکار اپڈیٹ)", icon = Icons.Default.SystemUpdate) {
+            Text(
+                text = "Nayi update aane par baghair click kiye screen par khud banner show ho. Schedule chunein (Daily ya Weekly):",
+                fontSize = 10.sp,
+                color = TextSecondaryDark,
+                lineHeight = 14.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AutoUpdateSchedule.entries.forEach { option ->
+                    val selected = gestureSettings.autoUpdateSchedule == option
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (selected) WaterNavyPrimary else WaterSkySurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) WaterNavyPrimary else BorderLight
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { viewModel.setAutoUpdateSchedule(option) }
+                            .testTag("settings_auto_update_${option.name.lowercase()}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 3.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = option.label,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (selected) Color.White else WaterNavyDark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = option.urduLabel,
+                                fontSize = 8.sp,
+                                color = if (selected) Color.White.copy(alpha = 0.85f) else TextSecondaryDark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (availableAppUpdate != null) {
+                            "Update Ready: v${availableAppUpdate!!.versionName.ifBlank { availableAppUpdate!!.versionCode.toString() }}"
+                        } else {
+                            "Last checked: ${AppUpdateChecker.formatLastCheckedLabel(lastUpdateCheckMillis)}"
+                        },
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (availableAppUpdate != null) SuccessGreen else TextSecondaryDark
+                    )
+                    Text(
+                        text = if (gestureSettings.autoUpdateSchedule == AutoUpdateSchedule.OFF) {
+                            "Manual mode (auto-check band hai)"
+                        } else {
+                            "Auto-check: ${gestureSettings.autoUpdateSchedule.label} (0 Firebase limit)"
+                        },
+                        fontSize = 9.sp,
+                        color = TextMuted
+                    )
+                }
+                OutlinedButton(
+                    enabled = !isCheckingAppUpdate && isDeviceOnline,
+                    onClick = { viewModel.checkForAppUpdate(force = true) },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, WaterAqua),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("settings_check_update_now_btn")
+                ) {
+                    if (isCheckingAppUpdate) {
+                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = WaterNavyPrimary)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Check Update Now",
+                            tint = WaterNavyPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isCheckingAppUpdate) "Checking..." else "Check Now",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = WaterNavyPrimary
+                    )
+                }
+            }
+        }
+
         SettingsSectionCard(title = "Swipe & Gesture Shortcuts (سوائپ شارٹ کٹ)", icon = Icons.Default.Swipe) {
             Text(
                 text = "Choose quick actions when swiping Delivery or Expense cards left/right. Long-press any card for all actions or multi-select.",

@@ -1,10 +1,15 @@
 package com.example.ui.screens.stockcost
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -207,6 +212,8 @@ fun CostingSubTab(
     var selectedMonth by remember { mutableStateOf(todayDate.take(7)) }
     var showMonthPickerDialog by remember { mutableStateOf(false) }
     var costingToDelete by remember { mutableStateOf<BottleCostingRecord?>(null) }
+    var isBottleEditorExpanded by remember { mutableStateOf(false) }
+    var isMonthlyEditorExpanded by remember { mutableStateOf(false) }
 
     val dailyCashSummary = remember(selectedPnlPeriod, pnlReferenceDate, deliveries, payments, expenses, cashClosings) {
         if (selectedPnlPeriod == CostingReportPeriod.DAILY) {
@@ -464,328 +471,130 @@ fun CostingSubTab(
         }
 
         // =========================================================
-        // SECTION 2: BOTTLE COSTING (DROPDOWN + 10 FIELDS + CONFIRM COST)
+        // SECTION 2: BOTTLE COSTING (CLEAN SUMMARY + COLLAPSIBLE EDITOR THAT AUTO-CLOSES ON SAVE)
         // =========================================================
         item {
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.dp, if (isBottleEditorExpanded) WaterAqua.copy(alpha = 0.6f) else BorderLight),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("bottle_costing_section_card")
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Column {
-                        Text(
-                            text = "Bottle Costing (بوتل و پیکٹ لاگت)",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp,
-                            color = WaterNavyPrimary
-                        )
-                        Text(
-                            text = "Select bottle size & packaging type to configure 10-field cost and confirm lump-sum packet cost",
-                            fontSize = 9.5.sp,
-                            color = TextSecondaryDark
-                        )
-                    }
-
-                    // Bottle Size & Packaging Type Dropdown
-                    CompactDropdownField(
-                        label = "Bottle Size & Packaging Type*",
-                        selectedText = selectedOption?.label ?: "",
-                        options = costingOptions,
-                        optionLabel = { opt ->
-                            val saved = bottleCostings.find {
-                                it.bottleSizeId.equals(opt.bottleSizeId, ignoreCase = true) && it.packingType == opt.packingType
-                            }
-                            if (saved != null) "${opt.label}  •  Rs. ${formatPnlAmount(saved.effectiveUnitCostForPnl())}"
-                            else opt.label
-                        },
-                        onOptionSelected = { opt -> selectedOptionKey = opt.key },
-                        modifier = Modifier.testTag("bottle_costing_dropdown")
-                    )
-
-                    // Bottles Per Pack / Carton Chips (1, 6, 12, 24)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Executive Section Header
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isBottleEditorExpanded = !isBottleEditorExpanded }
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Bottles per Pack/Carton:",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = WaterNavyDark
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(1, 6, 12, 24).forEach { count ->
-                                val isSel = packQty == count
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isSel) WaterNavyPrimary else Color(0xFFF1F5F9),
-                                    border = if (isSel) null else BorderStroke(1.dp, BorderLight),
-                                    modifier = Modifier
-                                        .height(32.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { packQty = count }
-                                        .testTag("pack_qty_chip_$count")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = WaterNavyPrimary.copy(alpha = 0.1f),
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.LocalDrink,
+                                        contentDescription = null,
+                                        tint = WaterNavyPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 10.dp)
+                                    Text(
+                                        text = "Bottle Costing",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.5.sp,
+                                        color = WaterNavyPrimary
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = WaterSkyLight
                                     ) {
                                         Text(
-                                            text = "$count",
-                                            fontSize = 10.5.sp,
+                                            text = "${bottleCostings.size} Saved",
+                                            fontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (isSel) Color.White else WaterNavyPrimary
+                                            color = WaterNavyPrimary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
                                 }
+                                Text(
+                                    text = "بوتل و پیکٹ لاگت — ترمیم کیلئے کارڈ یا بٹن دبائیں",
+                                    fontSize = 9.5.sp,
+                                    color = TextSecondaryDark
+                                )
                             }
                         }
-                    }
 
-                    // Group A: Per-Bottle Costs (× packQty)
-                    Text(
-                        text = "Per-Bottle Material & Filling Costs (× $packQty)",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = WaterBlueDeep
-                    )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CostingFieldInput(
-                            label = "1. Bottle Price",
-                            value = bottlePriceText,
-                            onValueChange = { bottlePriceText = filterDecimal(it) },
-                            tag = "cost_bottle_price",
-                            modifier = Modifier.weight(1f)
-                        )
-                        CostingFieldInput(
-                            label = "2. Label Price",
-                            value = labelPriceText,
-                            onValueChange = { labelPriceText = filterDecimal(it) },
-                            tag = "cost_label_price",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CostingFieldInput(
-                            label = "3. Seal Price",
-                            value = sealPriceText,
-                            onValueChange = { sealPriceText = filterDecimal(it) },
-                            tag = "cost_seal_price",
-                            modifier = Modifier.weight(1f)
-                        )
-                        CostingFieldInput(
-                            label = "4. Water Filling",
-                            value = waterFillingText,
-                            onValueChange = { waterFillingText = filterDecimal(it) },
-                            tag = "cost_water_filling",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CostingFieldInput(
-                            label = "10. Cap",
-                            value = capCostText,
-                            onValueChange = { capCostText = filterDecimal(it) },
-                            tag = "cost_cap_price",
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-
-                    // Group B: Per-Pack / Carton Costs
-                    Text(
-                        text = "Per-Pack / Carton Costs",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = WaterBlueDeep
-                    )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CostingFieldInput(
-                            label = "5. Carton",
-                            value = cartonCostText,
-                            onValueChange = { cartonCostText = filterDecimal(it) },
-                            tag = "cost_carton",
-                            modifier = Modifier.weight(1f)
-                        )
-                        CostingFieldInput(
-                            label = "6. Tape",
-                            value = tapeCostText,
-                            onValueChange = { tapeCostText = filterDecimal(it) },
-                            tag = "cost_tape",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CostingFieldInput(
-                            label = "7. Delivery Cost",
-                            value = deliveryCostText,
-                            onValueChange = { deliveryCostText = filterDecimal(it) },
-                            tag = "cost_delivery",
-                            modifier = Modifier.weight(1f)
-                        )
-                        CostingFieldInput(
-                            label = "8. Labor Cost",
-                            value = laborCostText,
-                            onValueChange = { laborCostText = filterDecimal(it) },
-                            tag = "cost_labor",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CostingFieldInput(
-                            label = "9. Miscellaneous Cost",
-                            value = miscCostText,
-                            onValueChange = { miscCostText = filterDecimal(it) },
-                            tag = "cost_misc",
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-
-                    // Automatic Calculated Total Banner
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = WaterSkyLight,
-                        border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(11.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isBottleEditorExpanded) Color(0xFFF1F5F9) else WaterNavyPrimary,
+                            modifier = Modifier
+                                .clickable { isBottleEditorExpanded = !isBottleEditorExpanded }
+                                .testTag("toggle_bottle_costing_editor_btn")
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                Icon(
+                                    imageVector = if (isBottleEditorExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.Add,
+                                    contentDescription = if (isBottleEditorExpanded) "Close Editor" else "Configure Bottle Costing",
+                                    tint = if (isBottleEditorExpanded) WaterNavyDark else Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
                                 Text(
-                                    text = "Auto Calculated ${selectedOption?.packingType?.shortLabel ?: "Pack"} Cost",
+                                    text = if (isBottleEditorExpanded) "Close" else "Configure",
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = WaterNavyDark
+                                    color = if (isBottleEditorExpanded) WaterNavyDark else Color.White,
+                                    maxLines = 1
                                 )
-                                Text(
-                                    text = "Rs. ${formatPnlAmount(autoCalculatedTotal)}",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = WaterNavyPrimary
-                                )
-                            }
-                            Text(
-                                text = "(Per-Bottle Rs. ${formatPnlAmount(perBottleSum)} × $packQty) + Pack Costs Rs. ${formatPnlAmount(perPackSum)}",
-                                fontSize = 9.sp,
-                                color = TextSecondaryDark
-                            )
-                        }
-                    }
-
-                    // Confirm Packet Cost Input (Manual Lump-Sum Override)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CompactFormTextField(
-                            value = confirmedCostText,
-                            onValueChange = {
-                                confirmedCostText = filterDecimal(it)
-                                confirmedManuallyEdited = true
-                            },
-                            label = "Confirm Packet Cost (حتمی لاگت Rs.)*",
-                            placeholder = formatPnlAmount(autoCalculatedTotal),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            height = 42.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("confirm_packet_cost_input")
-                        )
-                        if (confirmedManuallyEdited) {
-                            OutlinedButton(
-                                onClick = {
-                                    confirmedManuallyEdited = false
-                                    confirmedCostText = cleanNumText(autoCalculatedTotal)
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier.height(42.dp)
-                            ) {
-                                Text("Use Auto", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
                             }
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            val opt = selectedOption ?: return@Button
-                            val finalConfirmed = (confirmedCostText.toDoubleOrNull() ?: autoCalculatedTotal).coerceAtLeast(0.0)
-                            val record = BottleCostingRecord(
-                                id = existingRecordForOption?.id ?: "",
-                                bottleSizeId = opt.bottleSizeId,
-                                bottleSizeName = opt.bottleSizeName,
-                                packingType = opt.packingType,
-                                isMultiTimeUse = opt.isMultiTimeUse,
-                                packQty = packQty.coerceAtLeast(1),
-                                bottlePrice = bottlePriceVal,
-                                labelPrice = labelPriceVal,
-                                sealPrice = sealPriceVal,
-                                waterFillingCost = waterFillingVal,
-                                cartonCost = cartonCostVal,
-                                tapeCost = tapeCostVal,
-                                deliveryCost = deliveryCostVal,
-                                labourCost = laborCostVal,
-                                miscCost = miscCostVal,
-                                capCost = capCostVal,
-                                calculatedPackCost = autoCalculatedTotal,
-                                confirmedPacketCost = finalConfirmed,
-                                usesDetailedCosting = true,
-                                totalCostPerPackOrBottle = finalConfirmed,
-                                salePrice = existingRecordForOption?.salePrice?.takeIf { it > 0.0 } ?: opt.defaultSalePrice,
-                                date = todayDate
-                            )
-                            viewModel.saveBottleCosting(record) { _, msg ->
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        colors = waterPrimaryButtonColors(),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 44.dp)
-                            .testTag("save_bottle_costing_btn")
-                    ) {
-                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Save Costing for ${selectedOption?.label ?: "Selected Bottle"}",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    // Compact List of Saved Bottle Costing Entries
+                    // Clean Saved Bottle Costings Overview (Always visible; tap any to edit!)
                     if (bottleCostings.isNotEmpty()) {
                         HorizontalDivider(color = BorderLight)
-                        Text(
-                            text = "Saved Bottle Costings (${bottleCostings.size})",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = WaterNavyPrimary
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
                             bottleCostings.forEach { rec ->
                                 val effectiveCost = rec.effectiveUnitCostForPnl()
+                                val isCurrentlyEditing = isBottleEditorExpanded &&
+                                    selectedOption?.bottleSizeId.equals(rec.bottleSizeId, ignoreCase = true) &&
+                                    selectedOption?.packingType == rec.packingType
+
                                 Surface(
-                                    shape = RoundedCornerShape(9.dp),
-                                    color = Color(0xFFF8FAFC),
-                                    border = BorderStroke(1.dp, BorderLight),
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = if (isCurrentlyEditing) WaterSkyLight else Color(0xFFF8FAFC),
+                                    border = BorderStroke(
+                                        width = if (isCurrentlyEditing) 1.5.dp else 1.dp,
+                                        color = if (isCurrentlyEditing) WaterNavyPrimary else BorderLight
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
@@ -796,44 +605,75 @@ fun CostingSubTab(
                                             if (matchingOpt != null) {
                                                 selectedOptionKey = matchingOpt.key
                                             }
+                                            isBottleEditorExpanded = true
                                         }
+                                        .testTag("saved_bottle_costing_${rec.id}")
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            .padding(horizontal = 11.dp, vertical = 9.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "${rec.bottleSizeName} (${rec.packingType.shortLabel} • ${rec.packQty} btl)",
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = WaterNavyDark,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = if (rec.usesDetailedCosting && rec.calculatedPackCost > 0.0) {
-                                                    "Auto: Rs. ${formatPnlAmount(rec.calculatedPackCost)}  •  Confirmed: Rs. ${formatPnlAmount(effectiveCost)}"
-                                                } else {
-                                                    "Confirmed Cost: Rs. ${formatPnlAmount(effectiveCost)}"
-                                                },
-                                                fontSize = 9.sp,
-                                                color = TextSecondaryDark
-                                            )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = WaterNavyPrimary.copy(alpha = 0.09f),
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.EditNote,
+                                                        contentDescription = "Edit Costing",
+                                                        tint = WaterNavyPrimary,
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "${rec.bottleSizeName} (${rec.packingType.shortLabel} • ${rec.packQty} btl)",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = WaterNavyDark,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = if (rec.usesDetailedCosting && rec.calculatedPackCost > 0.0) {
+                                                        "Auto Rs.${formatPnlAmount(rec.calculatedPackCost)} • Tap to edit"
+                                                    } else {
+                                                        "Tap to edit costing"
+                                                    },
+                                                    fontSize = 9.sp,
+                                                    color = TextSecondaryDark
+                                                )
+                                            }
                                         }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = "Rs. ${formatPnlAmount(effectiveCost)}",
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = WaterNavyPrimary
-                                            )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(7.dp),
+                                                color = SuccessGreenLight
+                                            ) {
+                                                Text(
+                                                    text = "Rs. ${formatPnlAmount(effectiveCost)}",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = SuccessGreen,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                )
+                                            }
                                             IconButton(
                                                 onClick = { costingToDelete = rec },
-                                                modifier = Modifier.size(32.dp)
+                                                modifier = Modifier.size(30.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.DeleteOutline,
@@ -847,250 +687,696 @@ fun CostingSubTab(
                                 }
                             }
                         }
+                    } else if (!isBottleEditorExpanded) {
+                        HorizontalDivider(color = BorderLight)
+                        Text(
+                            text = "No bottle costings saved yet. Tap 'Configure' above to set per-bottle or carton cost.",
+                            fontSize = 10.sp,
+                            color = TextMuted,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        )
+                    }
+
+                    // Collapsible 10-Field Bottle Costing Form (Auto-Closes After Save)
+                    AnimatedVisibility(
+                        visible = isBottleEditorExpanded,
+                        enter = expandVertically(),
+                        exit = shrinkVertically()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFF8FAFC))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            HorizontalDivider(color = BorderLight)
+
+                            // Bottle Size & Packaging Type Dropdown
+                            CompactDropdownField(
+                                label = "Bottle Size & Packaging Type*",
+                                selectedText = selectedOption?.label ?: "",
+                                options = costingOptions,
+                                optionLabel = { opt ->
+                                    val saved = bottleCostings.find {
+                                        it.bottleSizeId.equals(opt.bottleSizeId, ignoreCase = true) && it.packingType == opt.packingType
+                                    }
+                                    if (saved != null) "${opt.label}  •  Rs. ${formatPnlAmount(saved.effectiveUnitCostForPnl())}"
+                                    else opt.label
+                                },
+                                onOptionSelected = { opt -> selectedOptionKey = opt.key },
+                                modifier = Modifier.testTag("bottle_costing_dropdown")
+                            )
+
+                            // Bottles Per Pack / Carton Chips (1, 6, 12, 24)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Bottles per Pack/Carton:",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = WaterNavyDark
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(1, 6, 12, 24).forEach { count ->
+                                        val isSel = packQty == count
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (isSel) WaterNavyPrimary else Color.White,
+                                            border = if (isSel) null else BorderStroke(1.dp, BorderLight),
+                                            modifier = Modifier
+                                                .height(32.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { packQty = count }
+                                                .testTag("pack_qty_chip_$count")
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 10.dp)
+                                            ) {
+                                                Text(
+                                                    text = "$count",
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isSel) Color.White else WaterNavyPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Group A: Per-Bottle Costs (× packQty)
+                            Text(
+                                text = "Per-Bottle Material & Filling Costs (× $packQty)",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = WaterBlueDeep
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CostingFieldInput(
+                                    label = "1. Bottle Price",
+                                    value = bottlePriceText,
+                                    onValueChange = { bottlePriceText = filterDecimal(it) },
+                                    tag = "cost_bottle_price",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CostingFieldInput(
+                                    label = "2. Label Price",
+                                    value = labelPriceText,
+                                    onValueChange = { labelPriceText = filterDecimal(it) },
+                                    tag = "cost_label_price",
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CostingFieldInput(
+                                    label = "3. Seal Price",
+                                    value = sealPriceText,
+                                    onValueChange = { sealPriceText = filterDecimal(it) },
+                                    tag = "cost_seal_price",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CostingFieldInput(
+                                    label = "4. Water Filling",
+                                    value = waterFillingText,
+                                    onValueChange = { waterFillingText = filterDecimal(it) },
+                                    tag = "cost_water_filling",
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CostingFieldInput(
+                                    label = "10. Cap",
+                                    value = capCostText,
+                                    onValueChange = { capCostText = filterDecimal(it) },
+                                    tag = "cost_cap_price",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+
+                            // Group B: Per-Pack / Carton Costs
+                            Text(
+                                text = "Per-Pack / Carton Costs",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = WaterBlueDeep
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CostingFieldInput(
+                                    label = "5. Carton",
+                                    value = cartonCostText,
+                                    onValueChange = { cartonCostText = filterDecimal(it) },
+                                    tag = "cost_carton",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CostingFieldInput(
+                                    label = "6. Tape",
+                                    value = tapeCostText,
+                                    onValueChange = { tapeCostText = filterDecimal(it) },
+                                    tag = "cost_tape",
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CostingFieldInput(
+                                    label = "7. Delivery Cost",
+                                    value = deliveryCostText,
+                                    onValueChange = { deliveryCostText = filterDecimal(it) },
+                                    tag = "cost_delivery",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CostingFieldInput(
+                                    label = "8. Labor Cost",
+                                    value = laborCostText,
+                                    onValueChange = { laborCostText = filterDecimal(it) },
+                                    tag = "cost_labor",
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CostingFieldInput(
+                                    label = "9. Miscellaneous Cost",
+                                    value = miscCostText,
+                                    onValueChange = { miscCostText = filterDecimal(it) },
+                                    tag = "cost_misc",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+
+                            // Automatic Calculated Total Banner
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = WaterSkyLight,
+                                border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(11.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Auto Calculated ${selectedOption?.packingType?.shortLabel ?: "Pack"} Cost",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = WaterNavyDark
+                                        )
+                                        Text(
+                                            text = "Rs. ${formatPnlAmount(autoCalculatedTotal)}",
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = WaterNavyPrimary
+                                        )
+                                    }
+                                    Text(
+                                        text = "(Per-Bottle Rs. ${formatPnlAmount(perBottleSum)} × $packQty) + Pack Costs Rs. ${formatPnlAmount(perPackSum)}",
+                                        fontSize = 9.sp,
+                                        color = TextSecondaryDark
+                                    )
+                                }
+                            }
+
+                            // Confirm Packet Cost Input (Manual Lump-Sum Override)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CompactFormTextField(
+                                    value = confirmedCostText,
+                                    onValueChange = {
+                                        confirmedCostText = filterDecimal(it)
+                                        confirmedManuallyEdited = true
+                                    },
+                                    label = "Confirm Packet Cost (حتمی لاگت Rs.)*",
+                                    placeholder = formatPnlAmount(autoCalculatedTotal),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    height = 42.dp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("confirm_packet_cost_input")
+                                )
+                                if (confirmedManuallyEdited) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            confirmedManuallyEdited = false
+                                            confirmedCostText = cleanNumText(autoCalculatedTotal)
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(42.dp)
+                                    ) {
+                                        Text("Use Auto", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { isBottleEditorExpanded = false },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.height(44.dp)
+                                ) {
+                                    Text("Cancel", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TextSecondaryDark)
+                                }
+                                Button(
+                                    onClick = {
+                                        val opt = selectedOption ?: return@Button
+                                        val finalConfirmed = (confirmedCostText.toDoubleOrNull() ?: autoCalculatedTotal).coerceAtLeast(0.0)
+                                        val record = BottleCostingRecord(
+                                            id = existingRecordForOption?.id ?: "",
+                                            bottleSizeId = opt.bottleSizeId,
+                                            bottleSizeName = opt.bottleSizeName,
+                                            packingType = opt.packingType,
+                                            isMultiTimeUse = opt.isMultiTimeUse,
+                                            packQty = packQty.coerceAtLeast(1),
+                                            bottlePrice = bottlePriceVal,
+                                            labelPrice = labelPriceVal,
+                                            sealPrice = sealPriceVal,
+                                            waterFillingCost = waterFillingVal,
+                                            cartonCost = cartonCostVal,
+                                            tapeCost = tapeCostVal,
+                                            deliveryCost = deliveryCostVal,
+                                            labourCost = laborCostVal,
+                                            miscCost = miscCostVal,
+                                            capCost = capCostVal,
+                                            calculatedPackCost = autoCalculatedTotal,
+                                            confirmedPacketCost = finalConfirmed,
+                                            usesDetailedCosting = true,
+                                            totalCostPerPackOrBottle = finalConfirmed,
+                                            salePrice = existingRecordForOption?.salePrice?.takeIf { it > 0.0 } ?: opt.defaultSalePrice,
+                                            date = todayDate
+                                        )
+                                        viewModel.saveBottleCosting(record) { success, msg ->
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            if (success) {
+                                                // Auto-close form cleanly after saving!
+                                                isBottleEditorExpanded = false
+                                            }
+                                        }
+                                    },
+                                    colors = waterPrimaryButtonColors(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .testTag("save_bottle_costing_btn")
+                                ) {
+                                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Save ${selectedOption?.label ?: "Costing"}",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
         // =========================================================
-        // SECTION 3: MONTHLY OPERATIONAL COSTS & AUTO STAFF LABOR COST
+        // SECTION 3: MONTHLY OPERATIONAL COSTS (CLEAN SUMMARY + COLLAPSIBLE EDITOR THAT AUTO-CLOSES ON SAVE)
         // =========================================================
         item {
+            val dailyOpRate = if (daysInSelectedMonth > 0) draftOpRecord.totalEffectiveCost / daysInSelectedMonth else 0.0
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.dp, if (isMonthlyEditorExpanded) WaterAqua.copy(alpha = 0.6f) else BorderLight),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("monthly_operational_costs_card")
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // Header + Month Picker
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Executive Section Header
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isMonthlyEditorExpanded = !isMonthlyEditorExpanded }
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Monthly Operational Costs",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 13.sp,
-                                color = WaterNavyPrimary
-                            )
-                            Text(
-                                text = "ماہانہ اخراجات (اصل رقم درج ہونے پر بجٹ کی جگہ اصل رقم استعمال ہوگی)",
-                                fontSize = 9.5.sp,
-                                color = TextSecondaryDark
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = WaterNavyPrimary.copy(alpha = 0.08f),
-                            border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.25f)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { showMonthPickerDialog = true }
-                                .testTag("monthly_op_month_picker_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Default.CalendarMonth, contentDescription = "Select Month", tint = WaterNavyPrimary, modifier = Modifier.size(16.dp))
-                                Text(selectedMonth, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
-                            }
-                        }
-                    }
-
-                    // Auto Staff Labor Cost Card (Read-Only — Fetched Automatically from Staff Module)
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color(0xFFEFF6FF),
-                        border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.2f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("auto_staff_labor_card")
-                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(11.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = WaterNavyPrimary.copy(alpha = 0.1f),
+                                modifier = Modifier.size(38.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Groups,
-                                    contentDescription = null,
-                                    tint = WaterNavyPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column {
-                                    Text(
-                                        text = "Staff Labor Cost (Auto from Staff Module)",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = WaterNavyPrimary
-                                    )
-                                    Text(
-                                        text = "${activeWorkers.size} active staff • Rs. ${formatPnlAmount(dailyStaffRate)}/day (÷ ${daysInSelectedMonth}d)",
-                                        fontSize = 9.sp,
-                                        color = TextSecondaryDark
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.AccountBalance,
+                                        contentDescription = null,
+                                        tint = WaterNavyPrimary,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
+                            Column {
+                                Text(
+                                    text = "Monthly Operational Costs",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.5.sp,
+                                    color = WaterNavyPrimary
+                                )
+                                Text(
+                                    text = "$selectedMonth • ماہانہ فکسڈ و آپریشنل اخراجات",
+                                    fontSize = 9.5.sp,
+                                    color = TextSecondaryDark
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isMonthlyEditorExpanded) Color(0xFFF1F5F9) else WaterNavyPrimary,
+                            modifier = Modifier
+                                .clickable { isMonthlyEditorExpanded = !isMonthlyEditorExpanded }
+                                .testTag("toggle_monthly_costs_editor_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isMonthlyEditorExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.Edit,
+                                    contentDescription = if (isMonthlyEditorExpanded) "Close Monthly Editor" else "Edit Monthly Costs",
+                                    tint = if (isMonthlyEditorExpanded) WaterNavyDark else Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (isMonthlyEditorExpanded) "Close" else "Edit",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isMonthlyEditorExpanded) WaterNavyDark else Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = BorderLight)
+
+                    // Compact Executive Summary Strip (Always Visible Even When Closed)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = WaterNavyPrimary.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showMonthPickerDialog = true }
+                                    .testTag("monthly_op_month_picker_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.CalendarMonth, contentDescription = "Select Month", tint = WaterNavyPrimary, modifier = Modifier.size(15.dp))
+                                    Text(selectedMonth, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
+                                }
+                            }
                             Text(
-                                text = "Rs. ${formatPnlAmount(monthlyStaffSalaries)}/mo",
-                                fontSize = 11.5.sp,
+                                text = "Daily Share: Rs. ${formatPnlAmount(dailyOpRate + dailyStaffRate)}/day",
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = WaterNavyPrimary
                             )
                         }
-                    }
 
-                    // Column Header for Budget vs Actual
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Budget Amount (Rs.)",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TextSecondaryDark,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "Actual Expense (Overrides Budget)",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SuccessGreen,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    // 6 Operational Cost Fields (Budget vs Actual)
-                    OperationalCostRowInput(
-                        title = "1. Vehicle Maintenance (گاڑی مرمت)",
-                        budgetText = vehMaintBudget,
-                        onBudgetChange = { vehMaintBudget = filterDecimal(it) },
-                        actualText = vehMaintActual,
-                        onActualChange = { vehMaintActual = filterDecimal(it) },
-                        isUsingActual = draftOpRecord.vehicleMaintenance.isUsingActual,
-                        tagPrefix = "op_vehicle_maint"
-                    )
-                    OperationalCostRowInput(
-                        title = "2. RO Maintenance (آر او پلانٹ مرمت)",
-                        budgetText = roMaintBudget,
-                        onBudgetChange = { roMaintBudget = filterDecimal(it) },
-                        actualText = roMaintActual,
-                        onActualChange = { roMaintActual = filterDecimal(it) },
-                        isUsingActual = draftOpRecord.roMaintenance.isUsingActual,
-                        tagPrefix = "op_ro_maint"
-                    )
-                    OperationalCostRowInput(
-                        title = "3. RO Plant Rent (آر او پلانٹ کرایہ)",
-                        budgetText = roRentBudget,
-                        onBudgetChange = { roRentBudget = filterDecimal(it) },
-                        actualText = roRentActual,
-                        onActualChange = { roRentActual = filterDecimal(it) },
-                        isUsingActual = draftOpRecord.roPlantRent.isUsingActual,
-                        tagPrefix = "op_ro_rent"
-                    )
-                    OperationalCostRowInput(
-                        title = "4. Vehicle Monthly Rent (گاڑی ماہانہ کرایہ)",
-                        budgetText = vehRentBudget,
-                        onBudgetChange = { vehRentBudget = filterDecimal(it) },
-                        actualText = vehRentActual,
-                        onActualChange = { vehRentActual = filterDecimal(it) },
-                        isUsingActual = draftOpRecord.vehicleMonthlyRent.isUsingActual,
-                        tagPrefix = "op_vehicle_rent"
-                    )
-                    OperationalCostRowInput(
-                        title = "5. Electricity Bill (بجلی کا بل)",
-                        budgetText = elecBudget,
-                        onBudgetChange = { elecBudget = filterDecimal(it) },
-                        actualText = elecActual,
-                        onActualChange = { elecActual = filterDecimal(it) },
-                        isUsingActual = draftOpRecord.electricityBill.isUsingActual,
-                        tagPrefix = "op_electricity"
-                    )
-                    OperationalCostRowInput(
-                        title = "6. Other Fixed Costs (دیگر مستقل اخراجات)",
-                        budgetText = otherBudget,
-                        onBudgetChange = { otherBudget = filterDecimal(it) },
-                        actualText = otherActual,
-                        onActualChange = { otherActual = filterDecimal(it) },
-                        isUsingActual = draftOpRecord.otherFixedCosts.isUsingActual,
-                        tagPrefix = "op_other_fixed"
-                    )
-
-                    // Effective Monthly Summary Banner
-                    val dailyOpRate = if (daysInSelectedMonth > 0) draftOpRecord.totalEffectiveCost / daysInSelectedMonth else 0.0
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color(0xFFF8FAFC),
-                        border = BorderStroke(1.dp, BorderLight),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(11.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            ReportRow(
-                                label = "Total Operational Budget",
-                                value = "Rs. ${formatPnlAmount(draftOpRecord.totalBudget)}"
+                            FinancialKpiCard(
+                                title = "Active Op Cost",
+                                urdu = "ماہانہ اخراجات",
+                                amount = "Rs. ${formatPnlAmount(draftOpRecord.totalEffectiveCost)}",
+                                color = WaterNavyPrimary,
+                                bg = WaterSkyLight,
+                                modifier = Modifier.weight(1f)
                             )
-                            ReportRow(
-                                label = "Total Actual Entered",
-                                value = "Rs. ${formatPnlAmount(draftOpRecord.totalActual)}",
-                                isPositive = draftOpRecord.totalActual > 0.0
-                            )
-                            HorizontalDivider(color = Color(0xFFE2E8F0))
-                            ReportRow(
-                                label = "Active Monthly Op Cost (Actual > Budget)",
-                                value = "Rs. ${formatPnlAmount(draftOpRecord.totalEffectiveCost)}",
-                                isBold = true
-                            )
-                            ReportRow(
-                                label = "Daily Share (Op Cost + Auto Staff)",
-                                value = "Rs. ${formatPnlAmount(dailyOpRate + dailyStaffRate)} / day",
-                                isBold = true
+                            FinancialKpiCard(
+                                title = "Auto Staff (${activeWorkers.size})",
+                                urdu = "تنخواہیں",
+                                amount = "Rs. ${formatPnlAmount(monthlyStaffSalaries)}",
+                                color = SuccessGreen,
+                                bg = SuccessGreenLight,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            viewModel.saveMonthlyOperationalCost(draftOpRecord) { _, msg ->
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        colors = waterPrimaryButtonColors(),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 44.dp)
-                            .testTag("save_monthly_op_costs_btn")
+                    // Collapsible Monthly Costs Form (Auto-Closes After Save)
+                    AnimatedVisibility(
+                        visible = isMonthlyEditorExpanded,
+                        enter = expandVertically(),
+                        exit = shrinkVertically()
                     ) {
-                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Save Monthly Costs ($selectedMonth)",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFF8FAFC))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            HorizontalDivider(color = BorderLight)
+
+                            // Auto Staff Labor Cost Card (Read-Only — Fetched Automatically from Staff Module)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFEFF6FF),
+                                border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.2f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auto_staff_labor_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(11.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Groups,
+                                            contentDescription = null,
+                                            tint = WaterNavyPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Staff Labor Cost (Auto from Staff Module)",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = WaterNavyPrimary
+                                            )
+                                            Text(
+                                                text = "${activeWorkers.size} active staff • Rs. ${formatPnlAmount(dailyStaffRate)}/day (÷ ${daysInSelectedMonth}d)",
+                                                fontSize = 9.sp,
+                                                color = TextSecondaryDark
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Rs. ${formatPnlAmount(monthlyStaffSalaries)}/mo",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = WaterNavyPrimary
+                                    )
+                                }
+                            }
+
+                            // Column Header for Budget vs Actual
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Budget Amount (Rs.)",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextSecondaryDark,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Actual Expense (Overrides Budget)",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SuccessGreen,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            // 6 Operational Cost Fields (Budget vs Actual)
+                            OperationalCostRowInput(
+                                title = "1. Vehicle Maintenance (گاڑی مرمت)",
+                                budgetText = vehMaintBudget,
+                                onBudgetChange = { vehMaintBudget = filterDecimal(it) },
+                                actualText = vehMaintActual,
+                                onActualChange = { vehMaintActual = filterDecimal(it) },
+                                isUsingActual = draftOpRecord.vehicleMaintenance.isUsingActual,
+                                tagPrefix = "op_vehicle_maint"
+                            )
+                            OperationalCostRowInput(
+                                title = "2. RO Maintenance (آر او پلانٹ مرمت)",
+                                budgetText = roMaintBudget,
+                                onBudgetChange = { roMaintBudget = filterDecimal(it) },
+                                actualText = roMaintActual,
+                                onActualChange = { roMaintActual = filterDecimal(it) },
+                                isUsingActual = draftOpRecord.roMaintenance.isUsingActual,
+                                tagPrefix = "op_ro_maint"
+                            )
+                            OperationalCostRowInput(
+                                title = "3. RO Plant Rent (آر او پلانٹ کرایہ)",
+                                budgetText = roRentBudget,
+                                onBudgetChange = { roRentBudget = filterDecimal(it) },
+                                actualText = roRentActual,
+                                onActualChange = { roRentActual = filterDecimal(it) },
+                                isUsingActual = draftOpRecord.roPlantRent.isUsingActual,
+                                tagPrefix = "op_ro_rent"
+                            )
+                            OperationalCostRowInput(
+                                title = "4. Vehicle Monthly Rent (گاڑی ماہانہ کرایہ)",
+                                budgetText = vehRentBudget,
+                                onBudgetChange = { vehRentBudget = filterDecimal(it) },
+                                actualText = vehRentActual,
+                                onActualChange = { vehRentActual = filterDecimal(it) },
+                                isUsingActual = draftOpRecord.vehicleMonthlyRent.isUsingActual,
+                                tagPrefix = "op_vehicle_rent"
+                            )
+                            OperationalCostRowInput(
+                                title = "5. Electricity Bill (بجلی کا بل)",
+                                budgetText = elecBudget,
+                                onBudgetChange = { elecBudget = filterDecimal(it) },
+                                actualText = elecActual,
+                                onActualChange = { elecActual = filterDecimal(it) },
+                                isUsingActual = draftOpRecord.electricityBill.isUsingActual,
+                                tagPrefix = "op_electricity"
+                            )
+                            OperationalCostRowInput(
+                                title = "6. Other Fixed Costs (دیگر مستقل اخراجات)",
+                                budgetText = otherBudget,
+                                onBudgetChange = { otherBudget = filterDecimal(it) },
+                                actualText = otherActual,
+                                onActualChange = { otherActual = filterDecimal(it) },
+                                isUsingActual = draftOpRecord.otherFixedCosts.isUsingActual,
+                                tagPrefix = "op_other_fixed"
+                            )
+
+                            // Effective Monthly Summary Banner
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White,
+                                border = BorderStroke(1.dp, BorderLight),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(11.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    ReportRow(
+                                        label = "Total Operational Budget",
+                                        value = "Rs. ${formatPnlAmount(draftOpRecord.totalBudget)}"
+                                    )
+                                    ReportRow(
+                                        label = "Total Actual Entered",
+                                        value = "Rs. ${formatPnlAmount(draftOpRecord.totalActual)}",
+                                        isPositive = draftOpRecord.totalActual > 0.0
+                                    )
+                                    HorizontalDivider(color = Color(0xFFE2E8F0))
+                                    ReportRow(
+                                        label = "Active Monthly Op Cost (Actual > Budget)",
+                                        value = "Rs. ${formatPnlAmount(draftOpRecord.totalEffectiveCost)}",
+                                        isBold = true
+                                    )
+                                    ReportRow(
+                                        label = "Daily Share (Op Cost + Auto Staff)",
+                                        value = "Rs. ${formatPnlAmount(dailyOpRate + dailyStaffRate)} / day",
+                                        isBold = true
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { isMonthlyEditorExpanded = false },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.height(44.dp)
+                                ) {
+                                    Text("Cancel", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TextSecondaryDark)
+                                }
+                                Button(
+                                    onClick = {
+                                        viewModel.saveMonthlyOperationalCost(draftOpRecord) { success, msg ->
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            if (success) {
+                                                // Auto-close form cleanly after saving!
+                                                isMonthlyEditorExpanded = false
+                                            }
+                                        }
+                                    },
+                                    colors = waterPrimaryButtonColors(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .testTag("save_monthly_op_costs_btn")
+                                ) {
+                                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Save ($selectedMonth)",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

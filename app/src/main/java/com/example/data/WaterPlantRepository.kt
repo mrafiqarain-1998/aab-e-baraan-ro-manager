@@ -317,6 +317,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
     private val _appUpdateStatusMessage = MutableStateFlow<String?>(null)
     val appUpdateStatusMessage: StateFlow<String?> = _appUpdateStatusMessage.asStateFlow()
 
+    private val _lastUpdateCheckMillis = MutableStateFlow(0L)
+    val lastUpdateCheckMillis: StateFlow<Long> = _lastUpdateCheckMillis.asStateFlow()
+
     private val activeRtdbListeners = mutableListOf<Pair<RtdbQuery, ValueEventListener>>()
     private val pendingSyncItems = java.util.concurrent.ConcurrentHashMap<String, Triple<String, String, Any>>()
     private val pendingDeleteKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -8317,6 +8320,54 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
     }
 
+    fun deleteCashClosing(closingId: String): Boolean {
+        val canManage = _currentUser.value.isSuperAdmin ||
+            _currentUser.value.role == UserRole.ADMIN ||
+            hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)
+        if (!canManage) return false
+        val target = _cashClosings.value.find { it.id == closingId } ?: return false
+        return withSyncAction("Delete Cash Closing • ${target.date}") {
+            _cashClosings.value = _cashClosings.value.filterNot { it.id == closingId }
+            storage.saveCashClosings(_cashClosings.value)
+            deleteDocument("cashClosings", closingId)
+            appendAuditLog(
+                AuditActionType.DELETE,
+                AppModule.PAYMENTS_BALANCES,
+                closingId,
+                "Cash Closing ${target.date}",
+                previousValue = "Actual Rs. ${target.actualClosingCash.toInt()}"
+            )
+            true
+        }
+    }
+
+    fun clearPastCashClosings(beforeDate: String? = null): Int {
+        val canManage = _currentUser.value.isSuperAdmin ||
+            _currentUser.value.role == UserRole.ADMIN ||
+            hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)
+        if (!canManage) return 0
+        val toRemove = if (beforeDate.isNullOrBlank()) {
+            _cashClosings.value
+        } else {
+            _cashClosings.value.filter { it.date < beforeDate }
+        }
+        if (toRemove.isEmpty()) return 0
+        val removeIds = toRemove.map { it.id }.toSet()
+        return withSyncAction("Clear Past Cash Closings (${toRemove.size})") {
+            _cashClosings.value = _cashClosings.value.filterNot { it.id in removeIds }
+            storage.saveCashClosings(_cashClosings.value)
+            removeIds.forEach { id -> deleteDocument("cashClosings", id) }
+            appendAuditLog(
+                AuditActionType.DELETE,
+                AppModule.PAYMENTS_BALANCES,
+                "bulk_cash_closings",
+                "Cleared ${toRemove.size} Past Cash Closing Record(s)",
+                previousValue = toRemove.joinToString(", ") { it.date }
+            )
+            toRemove.size
+        }
+    }
+
     fun addNotification(title: String, message: String, severity: NotificationSeverity) {
         val notif = AppNotification(
             id = nextRecordId("notif"),
@@ -8355,7 +8406,26 @@ class WaterPlantRepository private constructor(private val context: Context) {
         storage.loadBottleIssueSales()?.let { _bottleIssueSales.value = it } ?: storage.saveBottleIssueSales(_bottleIssueSales.value)
         storage.loadRoPlantItems()?.let { _roPlantItems.value = it } ?: storage.saveRoPlantItems(_roPlantItems.value)
         storage.loadRoTransactions()?.let { _roTransactions.value = it } ?: storage.saveRoTransactions(_roTransactions.value)
-        storage.loadCashClosings()?.let { _cashClosings.value = it } ?: storage.saveCashClosings(_cashClosings.value)
+        storage.loadCashClosings()?.let { loaded ->
+            val shouldCleanLegacy = storage.shouldRunLegacyCashClosingCleanup()
+            if (shouldCleanLegacy && loaded.isNotEmpty()) {
+                val todayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                val removedLegacy = loaded.filter { it.date < todayIso }
+                val kept = loaded.filter { it.date >= todayIso }
+                _cashClosings.value = kept
+                if (removedLegacy.isNotEmpty()) {
+                    storage.saveCashClosings(kept)
+                    removedLegacy.forEach { old ->
+                        if (old.id.isNotBlank()) deleteDocument("cashClosings", old.id)
+                    }
+                }
+            } else {
+                _cashClosings.value = loaded
+            }
+        } ?: run {
+            storage.shouldRunLegacyCashClosingCleanup()
+            storage.saveCashClosings(_cashClosings.value)
+        }
         storage.loadCustomerAllocations()?.let { _customerAllocations.value = it } ?: storage.saveCustomerAllocations(_customerAllocations.value)
         storage.loadCustomerRates()?.let { _customerRates.value = it } ?: storage.saveCustomerRates(_customerRates.value)
         storage.loadSecurityDeposits()?.let { _securityDeposits.value = it } ?: storage.saveSecurityDeposits(_securityDeposits.value)
@@ -8469,15 +8539,31 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val logs = storage.loadAuditLogs()
         if (logs.isNotEmpty()) _auditLogs.value = logs
         val branches = storage.loadBranches()
-        if (branches.isNotEmpty()) _plantBranches.value = branches
+        val primaryBranch = branches.firstOrNull { it.id == PermissionDefaults.DEFAULT_PLANT_ID }
+            ?: PlantBranch(
+                id = PermissionDefaults.DEFAULT_PLANT_ID,
+                name = "Aab-e-Baraan Main Plant",
+                city = "",
+                isPrimary = true,
+                active = true
+            )
+        _plantBranches.value = listOf(primaryBranch)
+        if (branches.size > 1 || branches.any { it.id != PermissionDefaults.DEFAULT_PLANT_ID }) {
+            storage.saveBranches(listOf(primaryBranch))
+        }
+        // Always stay on the single main plant now that extra branches are removed
+        _activePlantId.value = PermissionDefaults.DEFAULT_PLANT_ID
         val savedPlantId = storage.loadActivePlantId()
-        if (savedPlantId.isNotBlank()) _activePlantId.value = savedPlantId
+        if (savedPlantId.isNotBlank() && savedPlantId != PermissionDefaults.DEFAULT_PLANT_ID) {
+            storage.saveActivePlantId(PermissionDefaults.DEFAULT_PLANT_ID)
+        }
         val cfg = storage.loadBackendConfig()
         _backendConfig.value = cfg
         if (cfg.staffAuthApiUrl.isNotBlank()) {
             staffAuthApiClient.setOverrideBaseUrl(cfg.staffAuthApiUrl)
         }
         val cachedRelease = storage.loadAppReleaseInfo()
+        _lastUpdateCheckMillis.value = storage.loadLastUpdateCheckMillis()
         val bakedRepo = AppUpdateChecker.defaultConfiguredGithubRepo()
         if (cachedRelease != null) {
             val effective = if (cachedRelease.githubRepo.isBlank() && bakedRepo.isNotBlank()) {
@@ -8492,15 +8578,31 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
     }
 
+    fun setAutoUpdateSchedule(schedule: AutoUpdateSchedule) {
+        updateGestureSettings { it.copy(autoUpdateSchedule = schedule) }
+        if (schedule != AutoUpdateSchedule.OFF && isDeviceOnline.value) {
+            checkForAppUpdate(force = false)
+        }
+    }
+
     fun checkForAppUpdate(force: Boolean = false) {
         if (_isCheckingAppUpdate.value) return
         val now = System.currentTimeMillis()
-        val lastCheck = storage.loadLastUpdateCheckMillis()
-        if (!force && lastCheck > 0L && (now - lastCheck) < AppUpdateChecker.AUTO_CHECK_INTERVAL_MS) {
+        val lastCheck = storage.loadLastUpdateCheckMillis().also { _lastUpdateCheckMillis.value = it }
+        val schedule = _gestureSettings.value.autoUpdateSchedule
+        if (!force && !AppUpdateChecker.shouldAutoCheck(schedule, lastCheck, now)) {
             val cached = _appReleaseInfo.value ?: storage.loadAppReleaseInfo()
             if (cached != null) {
                 _appReleaseInfo.value = cached
                 _availableAppUpdate.value = if (AppUpdateChecker.isUpdateNewer(cached)) cached else null
+            }
+            return
+        }
+        if (!force && !isDeviceOnline.value) {
+            // Do not consume the scheduled check timestamp while offline; keep showing any cached newer update
+            val cached = _appReleaseInfo.value ?: storage.loadAppReleaseInfo()
+            if (cached != null && AppUpdateChecker.isUpdateNewer(cached)) {
+                _availableAppUpdate.value = cached
             }
             return
         }
@@ -8588,7 +8690,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
                         }
                     }
                 }
-                storage.saveLastUpdateCheckMillis(System.currentTimeMillis())
+                val reachedNetwork = cloudInfo != null ||
+                    (githubResult != null && githubResult.httpCode != -1)
+                if (reachedNetwork) {
+                    val checkedAt = System.currentTimeMillis()
+                    storage.saveLastUpdateCheckMillis(checkedAt)
+                    _lastUpdateCheckMillis.value = checkedAt
+                }
             } catch (e: Exception) {
                 if (force) {
                     _appUpdateStatusMessage.value = "Update check failed: ${e.localizedMessage ?: "Network unavailable"}"
@@ -9522,11 +9630,20 @@ class WaterPlantRepository private constructor(private val context: Context) {
                         db.reference.child("plants"),
                         object : ValueEventListener {
                             override fun onDataChange(snapshot: DataSnapshot) {
-                                val list = snapshot.children.mapNotNull(parsePlantBranch)
-                                if (list.isNotEmpty()) {
-                                    _plantBranches.value = list
-                                    storage.saveBranches(list)
+                                // Remove any extra non-primary branches created earlier from Firebase RTDB
+                                snapshot.children.forEach { child ->
+                                    val key = child.key.orEmpty()
+                                    val pid = child.child("id").getValue(String::class.java)?.takeIf { it.isNotBlank() } ?: key
+                                    if (key.isNotBlank() && pid != PermissionDefaults.DEFAULT_PLANT_ID) {
+                                        db.reference.child("plants").child(key).removeValue()
+                                    }
                                 }
+                                val primaryOnly = snapshot.children
+                                    .mapNotNull(parsePlantBranch)
+                                    .filter { it.id == PermissionDefaults.DEFAULT_PLANT_ID }
+                                    .ifEmpty { listOf(PlantBranch(id = PermissionDefaults.DEFAULT_PLANT_ID, name = "Aab-e-Baraan Main Plant", isPrimary = true, active = true)) }
+                                _plantBranches.value = primaryOnly
+                                storage.saveBranches(primaryOnly)
                             }
 
                             override fun onCancelled(error: DatabaseError) {
@@ -9536,19 +9653,18 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     )
                 } else {
                     registerRtdbListener(
-                        db.reference.child("plants").child(RtdbSyncHelper.sanitizeKey(activePlant)),
+                        db.reference.child("plants").child(RtdbSyncHelper.sanitizeKey(PermissionDefaults.DEFAULT_PLANT_ID)),
                         object : ValueEventListener {
                             override fun onDataChange(snapshot: DataSnapshot) {
                                 val branch = parsePlantBranch(snapshot)
-                                if (branch != null) {
-                                    val merged = (_plantBranches.value.filterNot { it.id == branch.id } + branch)
-                                    _plantBranches.value = merged
-                                    storage.saveBranches(merged)
+                                if (branch != null && branch.id == PermissionDefaults.DEFAULT_PLANT_ID) {
+                                    _plantBranches.value = listOf(branch)
+                                    storage.saveBranches(listOf(branch))
                                 }
                             }
 
                             override fun onCancelled(error: DatabaseError) {
-                                handleFirestoreError(error.toException(), OperationType.GET, "plants/$activePlant")
+                                handleFirestoreError(error.toException(), OperationType.GET, "plants/${PermissionDefaults.DEFAULT_PLANT_ID}")
                             }
                         }
                     )
@@ -9620,7 +9736,44 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     }
                 )
 
-                // Throttled (every 6h) check for free OTA app updates
+                // Real-time lightweight listener on `appReleases/latest` so newly published updates auto-appear as a banner on all online phones
+                val releaseRef = rtdbDocRef(db, "appReleases", "latest")
+                registerRtdbListener(
+                    releaseRef,
+                    object : ValueEventListener {
+                        override fun onDataChange(snapshot: DataSnapshot) {
+                            if (!snapshot.exists()) return
+                            val liveCloud = AppReleaseInfo(
+                                versionCode = ((snapshot.child("versionCode").value as? Number)?.toInt()) ?: 0,
+                                versionName = snapshot.child("versionName").getValue(String::class.java).orEmpty(),
+                                downloadUrl = snapshot.child("downloadUrl").getValue(String::class.java).orEmpty(),
+                                githubRepo = AppUpdateChecker.normalizeGithubRepo(
+                                    snapshot.child("githubRepo").getValue(String::class.java).orEmpty()
+                                ),
+                                releaseNotes = snapshot.child("releaseNotes").getValue(String::class.java).orEmpty(),
+                                mandatory = snapshot.child("mandatory").getValue(Boolean::class.java) ?: false,
+                                updatedAtMillis = ((snapshot.child("updatedAtMillis").value as? Number)?.toLong()) ?: System.currentTimeMillis(),
+                                source = "rtdb"
+                            )
+                            val merged = selectNewerAppRelease(liveCloud, null, _appReleaseInfo.value) ?: liveCloud
+                            _appReleaseInfo.value = merged
+                            storage.saveAppReleaseInfo(merged)
+                            if (AppUpdateChecker.isUpdateNewer(merged)) {
+                                _availableAppUpdate.value = merged
+                            } else if (merged.githubRepo.isNotBlank() &&
+                                _gestureSettings.value.autoUpdateSchedule != AutoUpdateSchedule.OFF
+                            ) {
+                                checkForAppUpdate(force = false)
+                            }
+                        }
+
+                        override fun onCancelled(error: DatabaseError) {
+                            Log.w("WaterPlantRepo", "Realtime release listener skipped: ${error.message}")
+                        }
+                    }
+                )
+
+                // Scheduled automatic check for free OTA app updates (respects Daily / Weekly / Har Launch / Manual)
                 checkForAppUpdate(force = false)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -10812,9 +10965,25 @@ class WaterPlantRepository private constructor(private val context: Context) {
         return storage.saveBackupToFile(snap)
     }
 
-    fun generateCompleteExcelExport(): File? {
+    fun generateCompleteExcelExport(
+        fromDate: String? = null,
+        toDate: String? = null
+    ): File? {
+        val cleanFrom = fromDate?.trim()?.takeIf { it.length >= 10 }?.take(10)
+        val cleanTo = toDate?.trim()?.takeIf { it.length >= 10 }?.take(10)
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-        val fileName = "Aab_e_Baraan_Complete_Records_$timestamp.xlsx"
+        val rangeSuffix = when {
+            cleanFrom != null && cleanTo != null && cleanFrom == cleanTo -> "_$cleanFrom"
+            cleanFrom != null && cleanTo != null -> "_${cleanFrom}_to_${cleanTo}"
+            cleanFrom != null -> "_from_$cleanFrom"
+            cleanTo != null -> "_upto_$cleanTo"
+            else -> ""
+        }
+        val fileName = if (rangeSuffix.isNotEmpty()) {
+            "Aab_e_Baraan_Excel${rangeSuffix}_$timestamp.xlsx"
+        } else {
+            "Aab_e_Baraan_Complete_Records_$timestamp.xlsx"
+        }
         val file = File(context.cacheDir, fileName)
         return try {
             com.example.util.ExcelExportGenerator.generateCompleteWorkbook(
@@ -10838,7 +11007,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 roTransactions = _roTransactions.value,
                 cashClosings = _cashClosings.value,
                 securityDeposits = _securityDeposits.value,
-                userAccounts = _userAccounts.value
+                userAccounts = _userAccounts.value,
+                fromDate = cleanFrom,
+                toDate = cleanTo
             )
         } catch (e: Exception) {
             Log.e("WaterPlantRepo", "Error generating complete Excel workbook: ${e.message}", e)
@@ -11027,16 +11198,29 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
     }
 
-    fun ignoreAiAlertException(alert: AiAlertItem) {
+    fun ignoreAiAlertException(
+        alert: AiAlertItem,
+        scope: AiExceptionScope = AiExceptionScope.ONE_TIME
+    ) {
         if (alert.id.isBlank()) return
         updateAiSettings { cur ->
-            if (cur.ignoredExceptions.any { it.fingerprint == alert.id }) return@updateAiSettings cur
+            val alreadyExists = when (scope) {
+                AiExceptionScope.ONE_TIME -> cur.ignoredExceptions.any {
+                    it.scope == AiExceptionScope.ONE_TIME && it.fingerprint == alert.id
+                }
+                AiExceptionScope.ALWAYS_RULE -> alert.ruleKey.isNotBlank() && cur.ignoredExceptions.any {
+                    it.scope == AiExceptionScope.ALWAYS_RULE && it.ruleKey == alert.ruleKey
+                }
+            }
+            if (alreadyExists) return@updateAiSettings cur
+            val scopeTag = if (scope == AiExceptionScope.ALWAYS_RULE) "Always" else "Once"
             val entry = AiIgnoredException(
-                id = "ign_${System.currentTimeMillis()}_${alert.id.hashCode()}",
-                fingerprint = alert.id,
+                id = "ign_${System.currentTimeMillis()}_${alert.id.hashCode()}_${scope.name}",
+                fingerprint = if (scope == AiExceptionScope.ONE_TIME) alert.id else "",
                 ruleKey = alert.ruleKey,
-                label = "${alert.role.labelEn}: ${alert.targetLabel.ifBlank { alert.titleEn }}",
-                createdAt = System.currentTimeMillis()
+                label = "[$scopeTag] ${alert.role.labelEn}: ${alert.targetLabel.ifBlank { alert.titleEn }}",
+                createdAt = System.currentTimeMillis(),
+                scope = scope
             )
             cur.copy(ignoredExceptions = listOf(entry) + cur.ignoredExceptions)
         }

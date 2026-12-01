@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.app.DatePickerDialog
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -45,6 +48,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun BackupRestoreScreen(viewModel: WaterPlantViewModel) {
@@ -71,6 +78,36 @@ fun BackupRestoreScreen(viewModel: WaterPlantViewModel) {
     var cloudBackupsList by remember { mutableStateOf<List<BackupMetadata>>(emptyList()) }
     var isLoadingCloudBackups by remember { mutableStateOf(false) }
     var isExportingCompleteExcel by remember { mutableStateOf(false) }
+
+    // Excel Date Filter state: 0 = All Time, 1 = Today, 2 = This Month, 3 = Custom Range
+    val todayDateStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    val monthStartStr = remember(todayDateStr) { "${todayDateStr.take(7)}-01" }
+    var excelFilterMode by remember { mutableIntStateOf(0) }
+    var excelFromDate by remember { mutableStateOf(monthStartStr) }
+    var excelToDate by remember { mutableStateOf(todayDateStr) }
+
+    fun openExcelDatePicker(initialIso: String, onPicked: (String) -> Unit) {
+        val cal = Calendar.getInstance()
+        val parts = initialIso.split("-")
+        if (parts.size == 3) {
+            val y = parts[0].toIntOrNull()
+            val m = parts[1].toIntOrNull()
+            val d = parts[2].toIntOrNull()
+            if (y != null && m != null && d != null) {
+                cal.set(y, (m - 1).coerceIn(0, 11), d.coerceIn(1, 31))
+            }
+        }
+        DatePickerDialog(
+            context,
+            { _, year, month, dayOfMonth ->
+                val formatted = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, dayOfMonth)
+                onPicked(formatted)
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
 
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val coroutineScope = rememberCoroutineScope()
@@ -543,12 +580,185 @@ fun BackupRestoreScreen(viewModel: WaterPlantViewModel) {
                                 urduTitle = "مائیکروسافٹ ایکسل یا گوگل شیٹس کے لیے مکمل ریکارڈ"
                             )
                             Text(
-                                text = "Download ALL tabs together in one complete multi-sheet Excel workbook (.xlsx) with every detail, or export any single table below.",
+                                text = "Download ALL tabs together in one multi-sheet Excel workbook (.xlsx) — choose All Time or filter by specific dates below.",
                                 fontSize = 10.5.sp,
                                 color = TextSecondaryDark
                             )
 
-                            // Prominent 1-Click Complete Multi-Sheet Excel Download Button with Excel Icon
+                            // Date Filter Selector for Excel Download
+                            val effectiveExcelFrom = when (excelFilterMode) {
+                                1 -> todayDateStr
+                                2 -> monthStartStr
+                                3 -> excelFromDate
+                                else -> null
+                            }
+                            val effectiveExcelTo = when (excelFilterMode) {
+                                1 -> todayDateStr
+                                2 -> todayDateStr
+                                3 -> excelToDate
+                                else -> null
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = WaterSkySurface,
+                                border = BorderStroke(1.dp, BorderLight),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DateRange,
+                                            contentDescription = null,
+                                            tint = WaterNavyPrimary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Excel Date Filter (تاریخ کے مطابق فلٹر)",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = WaterNavyDark
+                                        )
+                                    }
+
+                                    val filterOptions = listOf(
+                                        Triple(0, "All Time", "مکمل"),
+                                        Triple(1, "Today", "آج"),
+                                        Triple(2, "This Month", "اس ماہ"),
+                                        Triple(3, "Custom", "تاریخ چنیں")
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        filterOptions.forEach { (mode, label, urdu) ->
+                                            val selected = excelFilterMode == mode
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (selected) WaterNavyPrimary else Color.White,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (selected) WaterNavyPrimary else BorderLight
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clickable { excelFilterMode = mode }
+                                                    .testTag("excel_filter_mode_$mode")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 3.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = if (selected) Color.White else WaterNavyDark,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = urdu,
+                                                        fontSize = 8.sp,
+                                                        color = if (selected) Color.White.copy(alpha = 0.85f) else TextSecondaryDark,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (excelFilterMode == 3) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Color.White,
+                                                border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.65f)),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clickable {
+                                                        openExcelDatePicker(excelFromDate) { picked ->
+                                                            excelFromDate = picked
+                                                            if (excelToDate < picked) excelToDate = picked
+                                                        }
+                                                    }
+                                                    .testTag("excel_from_date_picker")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Column {
+                                                        Text("From Date", fontSize = 8.5.sp, color = TextSecondaryDark)
+                                                        Text(
+                                                            text = excelFromDate,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = WaterNavyDark
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.Default.CalendarMonth,
+                                                        contentDescription = "Pick From Date",
+                                                        tint = WaterNavyPrimary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Color.White,
+                                                border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.65f)),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clickable {
+                                                        openExcelDatePicker(excelToDate) { picked ->
+                                                            excelToDate = picked
+                                                            if (excelFromDate > picked) excelFromDate = picked
+                                                        }
+                                                    }
+                                                    .testTag("excel_to_date_picker")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Column {
+                                                        Text("To Date", fontSize = 8.5.sp, color = TextSecondaryDark)
+                                                        Text(
+                                                            text = excelToDate,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = WaterNavyDark
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.Default.CalendarMonth,
+                                                        contentDescription = "Pick To Date",
+                                                        tint = WaterNavyPrimary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Prominent 1-Click Complete / Date-Filtered Multi-Sheet Excel Download Button
                             val excelGreen = Color(0xFF1D6F42)
                             Button(
                                 enabled = !isExportingCompleteExcel,
@@ -557,7 +767,10 @@ fun BackupRestoreScreen(viewModel: WaterPlantViewModel) {
                                     coroutineScope.launch {
                                         val mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                                         val file = withContext(Dispatchers.IO) {
-                                            viewModel.generateCompleteExcelExport()
+                                            viewModel.generateCompleteExcelExport(
+                                                fromDate = effectiveExcelFrom,
+                                                toDate = effectiveExcelTo
+                                            )
                                         }
                                         val savedToDownloads = if (file != null) {
                                             withContext(Dispatchers.IO) { saveCopyToDownloads(file, mime) }
@@ -565,11 +778,11 @@ fun BackupRestoreScreen(viewModel: WaterPlantViewModel) {
                                         isExportingCompleteExcel = false
                                         if (file != null) {
                                             if (savedToDownloads) {
-                                                showSafeToast("Complete Excel saved to Downloads (${file.name})")
+                                                showSafeToast("Excel saved to Downloads (${file.name})")
                                             }
-                                            shareFile(file, mime, "Aab-e-Baraan Complete Excel Records")
+                                            shareFile(file, mime, "Aab-e-Baraan Excel Records")
                                         } else {
-                                            showSafeToast("Error generating complete Excel file")
+                                            showSafeToast("Error generating Excel file")
                                         }
                                     }
                                 },
@@ -621,13 +834,22 @@ fun BackupRestoreScreen(viewModel: WaterPlantViewModel) {
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Column {
                                             Text(
-                                                text = if (isExportingCompleteExcel) "Preparing Complete Excel..." else "Download All Tabs Excel (.XLSX)",
+                                                text = when {
+                                                    isExportingCompleteExcel -> "Preparing Excel File..."
+                                                    excelFilterMode == 0 -> "Download All Tabs Excel (.XLSX)"
+                                                    else -> "Download Filtered Excel (.XLSX)"
+                                                },
                                                 fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = Color.White
                                             )
                                             Text(
-                                                text = "ایک کلک میں تمام 16 ٹیبز کی مکمل تفصیلی ایکسل فائل",
+                                                text = when (excelFilterMode) {
+                                                    1 -> "Date Filter: Today ($todayDateStr)"
+                                                    2 -> "Date Filter: $monthStartStr → $todayDateStr"
+                                                    3 -> "Date Filter: $excelFromDate → $excelToDate"
+                                                    else -> "ایک کلک میں تمام 16 ٹیبز کی مکمل تفصیلی ایکسل فائل"
+                                                },
                                                 fontSize = 9.5.sp,
                                                 color = Color.White.copy(alpha = 0.9f)
                                             )

@@ -101,12 +101,27 @@ data class AiCustomerCycleOverride(
     val cycleDays: Int = 7
 )
 
+enum class AiExceptionScope(val labelEn: String, val labelRomanUrdu: String) {
+    ONE_TIME("Allow This Once", "Sirf Is Baar Theek Hai"),
+    ALWAYS_RULE("Always Allow Rule", "Hamesha Ijazat Dein")
+}
+
 data class AiIgnoredException(
     val id: String = "",
     val fingerprint: String = "",
     val ruleKey: String = "",
     val label: String = "",
+    val scope: AiExceptionScope = AiExceptionScope.ONE_TIME,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+data class AiChatMessage(
+    val id: String = "",
+    val isUser: Boolean = true,
+    val text: String = "",
+    val timestamp: Long = System.currentTimeMillis(),
+    val isStreaming: Boolean = false,
+    val isError: Boolean = false
 )
 
 data class AiSettings(

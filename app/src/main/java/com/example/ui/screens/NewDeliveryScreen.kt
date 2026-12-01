@@ -38,6 +38,7 @@ import com.example.model.*
 import com.example.ui.components.CompactFormTextField
 import com.example.ui.components.MobileFormDialog
 import com.example.ui.theme.*
+import com.example.util.SpellCheckSuggestionBar
 import com.example.viewmodel.WaterPlantViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -212,6 +213,7 @@ fun NewDeliveryScreen(
     val inventory by viewModel.inventory.collectAsState()
     val allCustomerRates by viewModel.customerRates.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
+    val gestureSettings by viewModel.gestureSettings.collectAsState()
     val canEditCustomerRates = viewModel.hasPermission(AppModule.CUSTOMER_RATES, PermissionAction.EDIT)
 
     val selectableOptions = remember(bottleSizes, inventory) {
@@ -1319,6 +1321,11 @@ fun NewDeliveryScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("delivery_note_input")
+                        )
+                        SpellCheckSuggestionBar(
+                            text = notes,
+                            enabled = gestureSettings.spellCheckEnabled,
+                            onApplyText = { notes = it }
                         )
 
                         val canSubmit = selectedCustomer != null &&

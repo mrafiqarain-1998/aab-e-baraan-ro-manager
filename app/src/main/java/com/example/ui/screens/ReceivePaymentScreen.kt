@@ -42,6 +42,7 @@ import com.example.ui.components.aiAuditCardContainerColor
 import com.example.ui.components.formatDateAndExactTime
 import com.example.ui.theme.*
 import com.example.util.PdfGenerator
+import com.example.util.SpellCheckSuggestionBar
 import com.example.viewmodel.WaterPlantViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -61,6 +62,7 @@ fun ReceivePaymentScreen(
     val allPayments by viewModel.payments.collectAsState()
     val aiSettings by viewModel.aiSettings.collectAsState()
     val allAiAlerts by viewModel.allAiAlerts.collectAsState()
+    val gestureSettings by viewModel.gestureSettings.collectAsState()
     val isAdmin = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.APPROVE) ||
         viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)
 
@@ -849,6 +851,11 @@ fun ReceivePaymentScreen(
                                 .fillMaxWidth()
                                 .testTag("payment_notes_input")
                         )
+                        SpellCheckSuggestionBar(
+                            text = notes,
+                            enabled = gestureSettings.spellCheckEnabled,
+                            onApplyText = { notes = it }
+                        )
                     }
                 }
             }
@@ -1605,7 +1612,9 @@ fun ReceivePaymentScreen(
                     viewModel.applyAiAlertFix(alert)
                 }
             },
-            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onAllowOnce = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ONE_TIME) },
+            onAlwaysAllowRule = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ALWAYS_RULE) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ONE_TIME) },
             onDismiss = { activeAiAlert = null }
         )
     }

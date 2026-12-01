@@ -851,7 +851,7 @@ fun ExpensesScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 2.dp, vertical = 1.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.Start,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
@@ -862,35 +862,6 @@ fun ExpensesScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (canApproveExpense || canDeleteExpense) {
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = Color.White,
-                                border = BorderStroke(0.8.dp, BorderLight),
-                                modifier = Modifier
-                                    .clickable { isSelectionMode = true }
-                                    .testTag("expense_multiselect_toggle_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Checklist,
-                                        contentDescription = "Select Multiple Expenses",
-                                        tint = WaterNavyPrimary,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = "Select",
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = WaterNavyPrimary
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -1162,7 +1133,9 @@ fun ExpensesScreen(
             settings = aiSettings,
             onToggleLanguage = { viewModel.toggleAiLanguage() },
             onApplyFix = { alert -> viewModel.applyAiAlertFix(alert) },
-            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert) },
+            onAllowOnce = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ONE_TIME) },
+            onAlwaysAllowRule = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ALWAYS_RULE) },
+            onMarkAsLearned = { alert -> viewModel.ignoreAiAlertException(alert, AiExceptionScope.ONE_TIME) },
             onDismiss = { activeAiAlert = null }
         )
     }

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Log
 import com.example.BuildConfig
 import com.example.model.AppReleaseInfo
+import com.example.model.AutoUpdateSchedule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -21,7 +22,36 @@ import java.net.URL
  */
 object AppUpdateChecker {
     private const val TAG = "AppUpdateChecker"
-    const val AUTO_CHECK_INTERVAL_MS: Long = 6L * 60L * 60L * 1000L // 6 hours
+    const val AUTO_CHECK_INTERVAL_MS: Long = 24L * 60L * 60L * 1000L // Default Daily (24 hours)
+
+    fun shouldAutoCheck(
+        schedule: AutoUpdateSchedule,
+        lastCheckMillis: Long,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (schedule == AutoUpdateSchedule.OFF) return false
+        if (lastCheckMillis <= 0L) return true
+        val elapsed = (nowMillis - lastCheckMillis).coerceAtLeast(0L)
+        return elapsed >= schedule.intervalMs
+    }
+
+    fun formatLastCheckedLabel(
+        lastCheckMillis: Long,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        if (lastCheckMillis <= 0L) return "Not checked yet"
+        val diffMs = (nowMillis - lastCheckMillis).coerceAtLeast(0L)
+        val mins = diffMs / (60L * 1000L)
+        val hours = diffMs / (60L * 60L * 1000L)
+        val days = diffMs / (24L * 60L * 60L * 1000L)
+        return when {
+            mins < 1L -> "Just now"
+            mins < 60L -> "$mins min ago"
+            hours < 24L -> "$hours hr ago"
+            days == 1L -> "Yesterday"
+            else -> "$days days ago"
+        }
+    }
 
     fun installedVersionCode(): Int = BuildConfig.VERSION_CODE
     fun installedVersionName(): String = BuildConfig.VERSION_NAME

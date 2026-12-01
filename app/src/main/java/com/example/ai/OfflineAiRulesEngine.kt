@@ -69,6 +69,10 @@ object OfflineAiRulesEngine {
         if (!settings.enabled) return emptyList()
 
         val ignoredFingerprints = settings.ignoredExceptions.map { it.fingerprint }.toSet()
+        val alwaysAllowedRuleKeys = settings.ignoredExceptions
+            .filter { it.scope == AiExceptionScope.ALWAYS_RULE && it.ruleKey.isNotBlank() }
+            .map { it.ruleKey }
+            .toSet()
         val alerts = mutableListOf<AiAlertItem>()
 
         if (settings.accountantEnabled) {
@@ -86,7 +90,7 @@ object OfflineAiRulesEngine {
 
         return alerts
             .distinctBy { it.id }
-            .filter { it.id !in ignoredFingerprints }
+            .filter { it.id !in ignoredFingerprints && it.ruleKey !in alwaysAllowedRuleKeys }
             .sortedWith(
                 compareBy<AiAlertItem>(
                     {
@@ -393,32 +397,40 @@ object OfflineAiRulesEngine {
                 )
             }
 
-            // Physical issued quantity exceeding purchased + opening stock (catches 5,000 purchased vs 6,000 issued)
-            if (totalAvailableSupply > 0 && totalIssuedEffective > totalAvailableSupply) {
-                out += AiAlertItem(
-                    id = "aud_bottle_over_issued_${inv.bottleSizeId}_$totalIssuedEffective",
-                    ruleKey = "issued_exceeds_purchased",
-                    role = AiRole.AUDITOR,
-                    severity = AiAlertSeverity.CRITICAL,
-                    targetType = AiTargetType.INVENTORY_BOTTLE,
-                    targetId = inv.bottleSizeId,
-                    targetLabel = inv.sizeName.ifBlank { size?.name ?: inv.bottleSizeId },
-                    titleEn = "Stock Leak: Issued Exceeds Purchased",
-                    titleRomanUrdu = "Stock Leak: ${inv.sizeName} khareed se zyada issue/sale ho gayi",
-                    messageEn = "Total purchased/opening is $totalAvailableSupply, but $totalIssuedEffective units were issued/sold (${totalIssuedEffective - totalAvailableSupply} unaccounted).",
-                    messageRomanUrdu = "Total purchase/opening $totalAvailableSupply hai, lekin $totalIssuedEffective issue/sale ho chuki hain (${totalIssuedEffective - totalAvailableSupply} ka hisaab nahi mil raha).",
-                    suggestionEn = "Record missing empty bottle purchases or audit incorrect issue/delivery quantities.",
-                    suggestionRomanUrdu = "Missing purchase entry add karein ya issue/deliveries ki quantity audit karein.",
-                    fixActionType = AiFixActionType.OPEN_INVENTORY,
-                    fixLabelEn = "Audit Stock",
-                    fixLabelRomanUrdu = "Stock Audit Karein",
-                    metricsSummary = "Available: $totalAvailableSupply • Issued: $totalIssuedEffective"
+            // Distinguish Reusable / Multiple-Time bottles (e.g., 19L, 12L) from Single-Use / One-Time bottles (500ml, 1.5L).
+            // Reusable bottles are returned and refilled/delivered hundreds of times from a fixed pool (e.g. 50 purchased -> 200+ refills is 100% normal!).
+            val isReusableBottle = size != null && (
+                size.usageType == BottleUsageType.MULTIPLE_TIME ||
+                    size.isReturnableBottle ||
+                    size.capacityLitres >= 10.0
                 )
-            }
+            val isOneTime = !isReusableBottle
 
-            // One-time / single-use bottles: Production exceeding Purchased + Opening, or Production without empty issue
-            val isOneTime = size?.usageType == BottleUsageType.ONE_TIME || (size != null && !size.isReturnableBottle)
+            // Cumulative Issued > Purchased & Cumulative Produced > Purchased apply ONLY to One-Time / Single-Use bottles
             if (isOneTime && totalAvailableSupply > 0) {
+                // Physical issued quantity exceeding purchased + opening stock (catches 5,000 purchased vs 6,000 issued)
+                if (totalIssuedEffective > totalAvailableSupply) {
+                    out += AiAlertItem(
+                        id = "aud_bottle_over_issued_${inv.bottleSizeId}_$totalIssuedEffective",
+                        ruleKey = "issued_exceeds_purchased",
+                        role = AiRole.AUDITOR,
+                        severity = AiAlertSeverity.CRITICAL,
+                        targetType = AiTargetType.INVENTORY_BOTTLE,
+                        targetId = inv.bottleSizeId,
+                        targetLabel = inv.sizeName.ifBlank { size?.name ?: inv.bottleSizeId },
+                        titleEn = "Stock Leak: Issued Exceeds Purchased",
+                        titleRomanUrdu = "Stock Leak: ${inv.sizeName} khareed se zyada issue/sale ho gayi",
+                        messageEn = "Total purchased/opening is $totalAvailableSupply, but $totalIssuedEffective single-use units were issued/sold (${totalIssuedEffective - totalAvailableSupply} unaccounted).",
+                        messageRomanUrdu = "Total purchase/opening $totalAvailableSupply hai, lekin $totalIssuedEffective single-use bottles issue/sale ho chuki hain (${totalIssuedEffective - totalAvailableSupply} ka hisaab nahi mil raha).",
+                        suggestionEn = "Record missing empty bottle purchases or audit incorrect issue/delivery quantities.",
+                        suggestionRomanUrdu = "Missing purchase entry add karein ya issue/deliveries ki quantity audit karein.",
+                        fixActionType = AiFixActionType.OPEN_INVENTORY,
+                        fixLabelEn = "Audit Stock",
+                        fixLabelRomanUrdu = "Stock Audit Karein",
+                        metricsSummary = "Available: $totalAvailableSupply • Issued: $totalIssuedEffective"
+                    )
+                }
+
                 if (totalRefilled > totalAvailableSupply) {
                     out += AiAlertItem(
                         id = "aud_prod_exceeds_stock_${inv.bottleSizeId}_$totalRefilled",
@@ -430,8 +442,8 @@ object OfflineAiRulesEngine {
                         targetLabel = inv.sizeName,
                         titleEn = "Production Leak: Produced > Available Stock",
                         titleRomanUrdu = "Production Leak: ${inv.sizeName} ki production available stock se zyada hai",
-                        messageEn = "$totalRefilled bottles produced/refilled, exceeding total purchased/opening supply of $totalAvailableSupply.",
-                        messageRomanUrdu = "$totalRefilled bottles ki production log hui hai jabke total purchased/opening stock sirf $totalAvailableSupply hai.",
+                        messageEn = "$totalRefilled single-use bottles produced/refilled, exceeding total purchased/opening supply of $totalAvailableSupply.",
+                        messageRomanUrdu = "$totalRefilled single-use bottles ki production log hui hai jabke total purchased/opening stock sirf $totalAvailableSupply hai.",
                         suggestionEn = "Verify refill batches and empty bottle issue logs immediately.",
                         suggestionRomanUrdu = "Refill batch entries aur RO plant issue record foran verify karein.",
                         fixActionType = AiFixActionType.OPEN_INVENTORY,
