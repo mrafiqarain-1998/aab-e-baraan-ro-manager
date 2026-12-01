@@ -48,8 +48,13 @@ object ExcelExportGenerator {
         fromDate: String? = null,
         toDate: String? = null
     ): File {
-        val cleanFrom = fromDate?.trim()?.takeIf { it.length >= 10 }?.take(10)
-        val cleanTo = toDate?.trim()?.takeIf { it.length >= 10 }?.take(10)
+        val rawFrom = fromDate?.trim()?.takeIf { it.length >= 10 }?.take(10)
+        val rawTo = toDate?.trim()?.takeIf { it.length >= 10 }?.take(10)
+        val (cleanFrom, cleanTo) = if (rawFrom != null && rawTo != null && rawFrom > rawTo) {
+            rawTo to rawFrom
+        } else {
+            rawFrom to rawTo
+        }
         val hasDateFilter = cleanFrom != null || cleanTo != null
 
         fun matchesDate(rawDate: String): Boolean {

@@ -218,22 +218,29 @@ fun ExpensesScreen(
     val hasActiveExtraFilter = activeFiltersCount > 0
 
     val periodExpenses = remember(expenses, selectedPeriod, customStartDate, customEndDate) {
+        val customStart = minOf(customStartDate, customEndDate)
+        val customEnd = maxOf(customStartDate, customEndDate)
         expenses.filter { exp ->
             when (selectedPeriod) {
                 ExpensePeriod.ALL -> true
                 ExpensePeriod.TODAY -> exp.date == todayStr
                 ExpensePeriod.YESTERDAY -> exp.date == yesterdayStr
-                ExpensePeriod.LAST_7_DAYS -> exp.date >= weekStartStr
-                ExpensePeriod.THIS_MONTH -> exp.date >= monthStartStr
-                ExpensePeriod.CUSTOM -> exp.date in customStartDate..customEndDate
+                ExpensePeriod.LAST_7_DAYS -> exp.date in weekStartStr..todayStr
+                ExpensePeriod.THIS_MONTH -> exp.date in monthStartStr..todayStr
+                ExpensePeriod.CUSTOM -> exp.date in customStart..customEnd
             }
         }
+    }
+
+    val selectedCategoryNamesLower = remember(selectedCategoryIds, categoryNameById) {
+        selectedCategoryIds.mapNotNull { id -> categoryNameById[id]?.trim()?.lowercase() }.toSet()
     }
 
     val filteredExpenses = remember(
         periodExpenses,
         selectedTypes,
         selectedCategoryIds,
+        selectedCategoryNamesLower,
         selectedStatuses,
         selectedPaymentSources,
         searchQuery
@@ -241,7 +248,9 @@ fun ExpensesScreen(
         val q = searchQuery.trim().lowercase()
         periodExpenses.filter { exp ->
             val matchesType = selectedTypes.isEmpty() || exp.expenseType in selectedTypes
-            val matchesCategory = selectedCategoryIds.isEmpty() || exp.categoryId in selectedCategoryIds
+            val matchesCategory = selectedCategoryIds.isEmpty() ||
+                exp.categoryId in selectedCategoryIds ||
+                exp.categoryName.trim().lowercase() in selectedCategoryNamesLower
             val matchesSource = selectedPaymentSources.isEmpty() || exp.paymentSource in selectedPaymentSources
             val matchesStatus = if (selectedStatuses.isEmpty()) {
                 true

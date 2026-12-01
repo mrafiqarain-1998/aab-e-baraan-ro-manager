@@ -59,6 +59,7 @@ private enum class SettingsPage(val title: String, val subtitle: String = "") {
 fun SettingsScreen(
     viewModel: WaterPlantViewModel,
     initialSubTab: SettingsSubTab? = null,
+    settingsNavNonce: Int = 0,
     tabReselectCounter: Int = 0,
     canManageStaff: Boolean,
     canManageBackup: Boolean,
@@ -87,7 +88,7 @@ fun SettingsScreen(
         SettingsSubTab.GENERAL, null -> listOf(SettingsPage.HOME)
     }
 
-    var pageStack by remember(initialSubTab, isAdmin, canManageStaff, canManageBackup) {
+    var pageStack by remember(initialSubTab, settingsNavNonce, isAdmin, canManageStaff, canManageBackup) {
         mutableStateOf(resolveInitialStack(initialSubTab))
     }
     val currentPage = pageStack.lastOrNull() ?: SettingsPage.HOME
@@ -700,7 +701,18 @@ private fun GestureShortcutsSettingsPage(viewModel: WaterPlantViewModel) {
                 horizontalArrangement = Arrangement.End
             ) {
                 TextButton(
-                    onClick = { viewModel.updateGestureSettings { GestureShortcutSettings() } },
+                    onClick = {
+                        val defaults = GestureShortcutSettings()
+                        viewModel.updateGestureSettings { cur ->
+                            cur.copy(
+                                deliverySwipeRight = defaults.deliverySwipeRight,
+                                deliverySwipeLeft = defaults.deliverySwipeLeft,
+                                expenseSwipeRight = defaults.expenseSwipeRight,
+                                expenseSwipeLeft = defaults.expenseSwipeLeft,
+                                hapticFeedbackEnabled = defaults.hapticFeedbackEnabled
+                            )
+                        }
+                    },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     modifier = Modifier.testTag("settings_reset_gestures_btn")
                 ) {

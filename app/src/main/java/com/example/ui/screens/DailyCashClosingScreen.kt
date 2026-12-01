@@ -68,6 +68,8 @@ fun DailyCashClosingScreen(
         allAiAlerts.filter { it.targetType == AiTargetType.CASH_CLOSING }
     }
     val isAdmin = currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN
+    val canSubmitClosing = isAdmin ||
+        viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.ADD)
     val canApproveClosing = isAdmin ||
         viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.APPROVE)
     val canDeleteClosing = isAdmin ||
@@ -82,7 +84,8 @@ fun DailyCashClosingScreen(
     var expandedClosingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var activeAiAlert by remember { mutableStateOf<AiAlertItem?>(null) }
 
-    val actualCash = actualCashText.toDoubleOrNull() ?: 0.0
+    val parsedActualCash = actualCashText.toDoubleOrNull()
+    val actualCash = parsedActualCash ?: 0.0
     val difference = actualCash - cashSummary.expectedClosingCash
     val isBalanced = kotlin.math.abs(difference) < 0.01
     val isShortage = difference < -0.01
@@ -562,8 +565,8 @@ fun DailyCashClosingScreen(
 
                     Button(
                         onClick = {
-                            if (actualCashText.isNotEmpty()) {
-                                viewModel.submitCashClosing(cashSummary, actualCash, notes)
+                            if (canSubmitClosing && parsedActualCash != null) {
+                                viewModel.submitCashClosing(cashSummary, parsedActualCash, notes)
                                 onClosingSubmitted()
                             }
                         },
@@ -572,12 +575,12 @@ fun DailyCashClosingScreen(
                             .fillMaxWidth()
                             .height(48.dp),
                         shape = RoundedCornerShape(12.dp),
-                        enabled = actualCashText.isNotEmpty()
+                        enabled = canSubmitClosing && parsedActualCash != null
                     ) {
                         Icon(Icons.Default.Verified, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Submit Cash Closing & Lock Day",
+                            text = if (canSubmitClosing) "Submit Cash Closing & Lock Day" else "View-Only (Cannot Submit)",
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
                         )

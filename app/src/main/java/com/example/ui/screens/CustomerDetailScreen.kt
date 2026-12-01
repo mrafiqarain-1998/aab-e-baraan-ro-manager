@@ -120,8 +120,10 @@ fun CustomerDetailScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0.dp),
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0.dp),
                 title = { Text(currentCust.name, fontWeight = FontWeight.Bold, color = Color.White) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -339,11 +341,17 @@ fun CustomerDetailScreen(
                                 containerColor = SuccessGreenLight,
                                 contentColor = SuccessGreen,
                                 onClick = {
-                                    val cleanNum = (if (currentCust.whatsapp.isNotBlank()) currentCust.whatsapp else currentCust.phone)
-                                        .replace("-", "").replace(" ", "").replace("+", "")
+                                    val rawNum = if (currentCust.whatsapp.isNotBlank()) currentCust.whatsapp else currentCust.phone
+                                    val cleanNum = com.example.util.PhoneFormatUtil.normalizeWhatsAppNumber(rawNum)
                                     val text = viewModel.generateCustomerStatement(currentCust)
-                                    val uri = Uri.parse("https://wa.me/$cleanNum?text=" + Uri.encode(text))
-                                    try { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) } catch (_: Exception) {}
+                                    if (cleanNum.isNotBlank()) {
+                                        val uri = Uri.parse("https://wa.me/$cleanNum?text=" + Uri.encode(text))
+                                        try { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) } catch (_: Exception) {
+                                            PdfGenerator.shareText(context, text, "Customer Statement - ${currentCust.name}", "Share via WhatsApp")
+                                        }
+                                    } else {
+                                        PdfGenerator.shareText(context, text, "Customer Statement - ${currentCust.name}", "Share via WhatsApp")
+                                    }
                                 },
                                 modifier = Modifier.weight(1f),
                                 testTag = "customer_whatsapp_btn"
@@ -1037,10 +1045,16 @@ fun CustomerDetailScreen(
                                                     💵 Amount Paid: Rs. ${inv.paidAmount.toInt()}
                                                     ⚠️ Balance Due: Rs. ${inv.balanceDue.toInt()}
                                                 """.trimIndent()
-                                                val targetNum = (if (currentCust.whatsapp.isNotBlank()) currentCust.whatsapp else currentCust.phone)
-                                                    .replace("-", "").replace(" ", "").replace("+", "")
-                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$targetNum?text=${Uri.encode(shareText)}"))
-                                                try { context.startActivity(intent) } catch (e: Exception) {}
+                                                val rawNum = if (currentCust.whatsapp.isNotBlank()) currentCust.whatsapp else currentCust.phone
+                                                val targetNum = com.example.util.PhoneFormatUtil.normalizeWhatsAppNumber(rawNum)
+                                                if (targetNum.isNotBlank()) {
+                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$targetNum?text=${Uri.encode(shareText)}"))
+                                                    try { context.startActivity(intent) } catch (_: Exception) {
+                                                        PdfGenerator.shareText(context, shareText, "Invoice ${inv.invoiceNumber}", "Share Invoice")
+                                                    }
+                                                } else {
+                                                    PdfGenerator.shareText(context, shareText, "Invoice ${inv.invoiceNumber}", "Share Invoice")
+                                                }
                                             }
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -1773,10 +1787,16 @@ fun InvoiceDetailDialog(
                     // WhatsApp Share Button
                     Button(
                         onClick = {
-                            val targetNum = (if (customer.whatsapp.isNotBlank()) customer.whatsapp else customer.phone)
-                                .replace("-", "").replace(" ", "").replace("+", "")
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$targetNum?text=${Uri.encode(shareText)}"))
-                            try { context.startActivity(intent) } catch (e: Exception) {}
+                            val rawNum = if (customer.whatsapp.isNotBlank()) customer.whatsapp else customer.phone
+                            val targetNum = com.example.util.PhoneFormatUtil.normalizeWhatsAppNumber(rawNum)
+                            if (targetNum.isNotBlank()) {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$targetNum?text=${Uri.encode(shareText)}"))
+                                try { context.startActivity(intent) } catch (_: Exception) {
+                                    PdfGenerator.shareText(context, shareText, "Delivery Receipt", "Share via WhatsApp")
+                                }
+                            } else {
+                                PdfGenerator.shareText(context, shareText, "Delivery Receipt", "Share via WhatsApp")
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen, contentColor = Color.White),
                         shape = RoundedCornerShape(8.dp),

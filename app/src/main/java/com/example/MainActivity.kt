@@ -253,6 +253,7 @@ fun MainAppScaffold(
     var tabReselectCounter by remember { mutableStateOf(0) }
     var showAiInsightsPanel by remember { mutableStateOf(false) }
     var settingsInitialTab by remember { mutableStateOf<SettingsSubTab?>(null) }
+    var settingsNavNonce by remember { mutableIntStateOf(0) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -758,7 +759,9 @@ fun MainAppScaffold(
                             }
                         )
                     } else {
-                        navigateBack()
+                        LaunchedEffect(Unit) {
+                            navigateBack()
+                        }
                     }
                 }
 
@@ -838,6 +841,7 @@ fun MainAppScaffold(
                     SettingsScreen(
                         viewModel = viewModel,
                         initialSubTab = settingsInitialTab,
+                        settingsNavNonce = settingsNavNonce,
                         tabReselectCounter = tabReselectCounter,
                         canManageStaff = canManageStaff,
                         canManageBackup = canManageBackup,
@@ -871,6 +875,7 @@ fun MainAppScaffold(
                 if (isAdmin) {
                     showAiInsightsPanel = false
                     settingsInitialTab = SettingsSubTab.AI
+                    settingsNavNonce++
                     screenStack = listOf(homeTab, AppScreen.SETTINGS)
                     currentScreen = AppScreen.SETTINGS
                 }

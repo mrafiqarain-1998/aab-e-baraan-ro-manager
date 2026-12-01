@@ -215,6 +215,7 @@ fun NewDeliveryScreen(
     val currentUser by viewModel.currentUser.collectAsState()
     val gestureSettings by viewModel.gestureSettings.collectAsState()
     val canEditCustomerRates = viewModel.hasPermission(AppModule.CUSTOMER_RATES, PermissionAction.EDIT)
+    val canAddCustomer = viewModel.hasPermission(AppModule.CUSTOMERS, PermissionAction.ADD)
 
     val selectableOptions = remember(bottleSizes, inventory) {
         buildDeliverySelectableOptions(bottleSizes, inventory)
@@ -392,21 +393,23 @@ fun NewDeliveryScreen(
                                 softWrap = false
                             )
 
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = WaterSkyLight,
-                                modifier = Modifier
-                                    .height(26.dp)
-                                    .clickable { showQuickAddCustomerDialog = true }
-                                    .testTag("new_delivery_add_customer_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                            if (canAddCustomer) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = WaterSkyLight,
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .clickable { showQuickAddCustomerDialog = true }
+                                        .testTag("new_delivery_add_customer_btn")
                                 ) {
-                                    Icon(Icons.Default.PersonAdd, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(13.dp))
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text("+ Add", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary, maxLines = 1, softWrap = false)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Default.PersonAdd, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(13.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("+ Add", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary, maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
                         }
@@ -1434,11 +1437,13 @@ fun NewDeliveryScreen(
             onDismiss = { showQuickAddCustomerDialog = false },
             onConfirmWithRate = { newCust, agreedRate ->
                 val id = viewModel.addCustomer(newCust)
-                if (agreedRate > 0.0) {
-                    viewModel.setCustomerPrice(id, "size_19l", agreedRate)
+                if (id.isNotBlank()) {
+                    if (agreedRate > 0.0) {
+                        viewModel.setCustomerPrice(id, "size_19l", agreedRate)
+                    }
+                    selectedCustomer = newCust.copy(id = id)
+                    deliveryLines = emptyList()
                 }
-                selectedCustomer = newCust.copy(id = id)
-                deliveryLines = emptyList()
                 showQuickAddCustomerDialog = false
             }
         )

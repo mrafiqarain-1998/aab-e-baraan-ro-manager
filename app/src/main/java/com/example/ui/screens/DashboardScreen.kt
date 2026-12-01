@@ -113,7 +113,7 @@ fun DashboardScreen(
 
     val weekStartStr = remember {
         val c = java.util.Calendar.getInstance()
-        c.add(java.util.Calendar.DAY_OF_YEAR, -7)
+        c.add(java.util.Calendar.DAY_OF_YEAR, -6)
         sdf.format(c.time)
     }
 
@@ -132,7 +132,7 @@ fun DashboardScreen(
     }
     val weekStartDisplay = remember {
         val c = java.util.Calendar.getInstance()
-        c.add(java.util.Calendar.DAY_OF_YEAR, -7)
+        c.add(java.util.Calendar.DAY_OF_YEAR, -6)
         sdfDisplay.format(c.time)
     }
     val monthStartDisplay = remember {
@@ -146,8 +146,8 @@ fun DashboardScreen(
         when (selectedPeriod) {
             DashboardPeriod.TODAY -> deliveries.filter { it.date == todayStr }
             DashboardPeriod.YESTERDAY -> deliveries.filter { it.date == yesterdayStr }
-            DashboardPeriod.WEEKLY -> deliveries.filter { it.date >= weekStartStr }
-            DashboardPeriod.MONTHLY -> deliveries.filter { it.date >= monthStartStr }
+            DashboardPeriod.WEEKLY -> deliveries.filter { it.date in weekStartStr..todayStr }
+            DashboardPeriod.MONTHLY -> deliveries.filter { it.date in monthStartStr..todayStr }
             DashboardPeriod.CUSTOM -> {
                 val s = minOf(customStartDate, customEndDate)
                 val e = maxOf(customStartDate, customEndDate)
@@ -160,8 +160,8 @@ fun DashboardScreen(
         when (selectedPeriod) {
             DashboardPeriod.TODAY -> expenses.filter { it.date == todayStr }
             DashboardPeriod.YESTERDAY -> expenses.filter { it.date == yesterdayStr }
-            DashboardPeriod.WEEKLY -> expenses.filter { it.date >= weekStartStr }
-            DashboardPeriod.MONTHLY -> expenses.filter { it.date >= monthStartStr }
+            DashboardPeriod.WEEKLY -> expenses.filter { it.date in weekStartStr..todayStr }
+            DashboardPeriod.MONTHLY -> expenses.filter { it.date in monthStartStr..todayStr }
             DashboardPeriod.CUSTOM -> {
                 val s = minOf(customStartDate, customEndDate)
                 val e = maxOf(customStartDate, customEndDate)
@@ -174,8 +174,8 @@ fun DashboardScreen(
         when (selectedPeriod) {
             DashboardPeriod.TODAY -> payments.filter { it.date == todayStr }
             DashboardPeriod.YESTERDAY -> payments.filter { it.date == yesterdayStr }
-            DashboardPeriod.WEEKLY -> payments.filter { it.date >= weekStartStr }
-            DashboardPeriod.MONTHLY -> payments.filter { it.date >= monthStartStr }
+            DashboardPeriod.WEEKLY -> payments.filter { it.date in weekStartStr..todayStr }
+            DashboardPeriod.MONTHLY -> payments.filter { it.date in monthStartStr..todayStr }
             DashboardPeriod.CUSTOM -> {
                 val s = minOf(customStartDate, customEndDate)
                 val e = maxOf(customStartDate, customEndDate)

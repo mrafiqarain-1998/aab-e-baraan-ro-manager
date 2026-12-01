@@ -616,8 +616,12 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
     // Customer Operations
     fun addCustomer(customer: Customer): String {
         val newId = repository.addCustomer(customer)
-        _userFeedbackMessage.value = "Customer ${customer.name} saved!"
-        speakIfVoiceEnabled { speakCustomerAdded(customer.name) }
+        if (newId.isNotBlank()) {
+            _userFeedbackMessage.value = "Customer ${customer.name} saved!"
+            speakIfVoiceEnabled { speakCustomerAdded(customer.name) }
+        } else {
+            _userFeedbackMessage.value = "Permission denied: cannot add customer."
+        }
         return newId
     }
 
@@ -693,9 +697,13 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             deliveryDate = deliveryDate,
             discount = discount
         )
-        _userFeedbackMessage.value = "Delivery $delNum recorded! Invoice generated."
-        val custName = repository.customers.value.firstOrNull { it.id == customerId }?.name.orEmpty()
-        speakIfVoiceEnabled { speakDeliverySaved(custName) }
+        if (delNum.startsWith("DEL-")) {
+            _userFeedbackMessage.value = "Delivery $delNum recorded! Invoice generated."
+            val custName = repository.customers.value.firstOrNull { it.id == customerId }?.name.orEmpty()
+            speakIfVoiceEnabled { speakDeliverySaved(custName) }
+        } else {
+            _userFeedbackMessage.value = delNum.ifBlank { "Unable to record delivery." }
+        }
     }
 
     fun getUnpaidInvoicesForCustomer(customerId: String): List<Invoice> {
@@ -768,8 +776,12 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             staffMemberId = staffMemberId,
             staffMemberName = staffMemberName
         )
-        _userFeedbackMessage.value = "Expense voucher $voucher saved!"
-        speakIfVoiceEnabled { speakExpenseSaved(amount) }
+        if (voucher.isNotBlank()) {
+            _userFeedbackMessage.value = "Expense voucher $voucher saved!"
+            speakIfVoiceEnabled { speakExpenseSaved(amount) }
+        } else {
+            _userFeedbackMessage.value = "Permission denied: cannot add expense."
+        }
     }
 
     fun recordExpenseWithMaterialRefill(

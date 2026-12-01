@@ -385,18 +385,19 @@ fun ReceivePaymentScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val due = getCustomerDue(cust)
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                 Box(
                                     modifier = Modifier
                                         .size(38.dp)
                                         .clip(CircleShape)
-                                        .background(if (cust.currentBalance > 0) WarningOrangeLight else SuccessGreenLight),
+                                        .background(if (due > 0) WarningOrangeLight else SuccessGreenLight),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         Icons.Default.Person,
                                         contentDescription = null,
-                                        tint = if (cust.currentBalance > 0) WarningOrange else SuccessGreen,
+                                        tint = if (due > 0) WarningOrange else SuccessGreen,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -430,7 +431,6 @@ fun ReceivePaymentScreen(
                             }
 
                             Column(horizontalAlignment = Alignment.End) {
-                                val due = getCustomerDue(cust)
                                 if (due > 0) {
                                     Text(
                                         text = "Due: Rs. ${due.toInt()}",

@@ -48,7 +48,7 @@ fun AdminApprovalsScreen(
     val deliveries by viewModel.deliveries.collectAsState()
     val syncConflicts by viewModel.syncConflicts.collectAsState()
 
-    val isAdmin = currentUser.role == UserRole.ADMIN
+    val isAdmin = currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN
     val canApproveExpense = isAdmin || viewModel.hasPermission(AppModule.EXPENSES, PermissionAction.APPROVE)
     val canApprovePayment = isAdmin || viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.APPROVE)
     val canManageStaff = isAdmin || viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)

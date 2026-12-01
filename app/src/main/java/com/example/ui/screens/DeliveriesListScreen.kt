@@ -176,14 +176,14 @@ fun DeliveriesListScreen(
             DeliveryDateFilter.YESTERDAY -> yesterdayStr to yesterdayStr
             DeliveryDateFilter.LAST_7_DAYS -> last7StartStr to todayStr
             DeliveryDateFilter.LAST_30_DAYS -> last30StartStr to todayStr
-            DeliveryDateFilter.CUSTOM -> customStartDate to customEndDate
+            DeliveryDateFilter.CUSTOM -> minOf(customStartDate, customEndDate) to maxOf(customStartDate, customEndDate)
             DeliveryDateFilter.ALL -> "" to "9999-12-31"
         }
     }
 
-    val activeFilterTitle = remember(selectedFilter, customStartDate, customEndDate) {
+    val activeFilterTitle = remember(selectedFilter, filterStart, filterEnd) {
         if (selectedFilter == DeliveryDateFilter.CUSTOM) {
-            if (customStartDate == customEndDate) customStartDate else "$customStartDate → $customEndDate"
+            if (filterStart == filterEnd) filterStart else "$filterStart → $filterEnd"
         } else {
             selectedFilter.label
         }
@@ -1181,7 +1181,7 @@ fun DeliveriesListScreen(
                                     *Payments:*
                                     $payStr
                                 """.trimIndent()
-                                val cleanNum = del.customerPhone.replace("-", "").replace(" ", "").replace("+", "")
+                                val cleanNum = com.example.util.PhoneFormatUtil.normalizeWhatsAppNumber(del.customerPhone)
                                 if (cleanNum.isNotBlank()) {
                                     try {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$cleanNum?text=${Uri.encode(msg)}")))

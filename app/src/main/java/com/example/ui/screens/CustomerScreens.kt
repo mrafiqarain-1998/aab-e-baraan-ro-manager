@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -124,17 +125,15 @@ fun CustomerListScreen(
         }
     }
 
-    Scaffold { padding ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(WaterSkySurface),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WaterSkySurface),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
             // 1. NAVY SUMMARY NUMBER BOARD (Total | Active | Inactive — Matching Delivery Tab)
             item(key = "customer_summary_board") {
                 Card(
@@ -467,7 +466,6 @@ fun CustomerListScreen(
                         )
                 }
             }
-        }
     }
 
     if (activeAiAlert != null) {
@@ -496,7 +494,7 @@ fun CustomerListScreen(
             onDismiss = { showAddDialog = false },
             onConfirmWithRate = { newCust, agreedRate ->
                 val newId = viewModel.addCustomer(newCust)
-                if (agreedRate > 0) {
+                if (newId.isNotBlank() && agreedRate > 0) {
                     viewModel.setCustomerPrice(newId, "size_19l", agreedRate)
                 }
                 showAddDialog = false
@@ -693,10 +691,16 @@ fun CustomerCard(
                         modifier = Modifier
                             .size(26.dp)
                             .clickable {
-                                val targetNum = (if (customer.whatsapp.isNotBlank()) customer.whatsapp else customer.phone)
-                                    .replace("-", "").replace(" ", "").replace("+", "")
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$targetNum"))
-                                try { context.startActivity(intent) } catch (_: Exception) {}
+                                val rawNum = if (customer.whatsapp.isNotBlank()) customer.whatsapp else customer.phone
+                                val targetNum = com.example.util.PhoneFormatUtil.normalizeWhatsAppNumber(rawNum)
+                                if (targetNum.isNotBlank()) {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$targetNum"))
+                                    try { context.startActivity(intent) } catch (_: Exception) {
+                                        Toast.makeText(context, "WhatsApp not available", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    Toast.makeText(context, "No WhatsApp/phone number saved", Toast.LENGTH_SHORT).show()
+                                }
                             }
                             .testTag("customer_whatsapp_${customer.id}")
                     ) {
@@ -711,9 +715,13 @@ fun CustomerCard(
                         modifier = Modifier
                             .size(26.dp)
                             .clickable {
-                                val phoneNum = customer.phone.replace("-", "").replace(" ", "")
-                                val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNum"))
-                                try { context.startActivity(intent) } catch (_: Exception) {}
+                                val phoneNum = com.example.util.PhoneFormatUtil.normalizeDialNumber(customer.phone)
+                                if (phoneNum.isNotBlank()) {
+                                    val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNum"))
+                                    try { context.startActivity(intent) } catch (_: Exception) {}
+                                } else {
+                                    Toast.makeText(context, "No phone number saved", Toast.LENGTH_SHORT).show()
+                                }
                             }
                             .testTag("customer_call_${customer.id}")
                     ) {
