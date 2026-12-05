@@ -1076,8 +1076,30 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     fun deletePayment(paymentId: String) {
         if (repository.deletePayment(paymentId)) {
-            _userFeedbackMessage.value = "Payment deleted successfully"
+            _userFeedbackMessage.value = "Payment deleted & ledger recalculated"
         }
+    }
+
+    fun findDuplicatePaymentClusters(
+        paymentsList: List<Payment>? = null
+    ): List<WaterPlantRepository.DuplicatePaymentCluster> {
+        return repository.findDuplicatePaymentClusters(paymentsList ?: repository.payments.value)
+    }
+
+    fun cleanupDuplicatePaymentCluster(
+        cluster: WaterPlantRepository.DuplicatePaymentCluster
+    ): WaterPlantRepository.DuplicateCleanupResult {
+        val result = repository.cleanupDuplicatePaymentClusters(listOf(cluster))
+        _userFeedbackMessage.value = result.summaryMessage
+        return result
+    }
+
+    fun cleanupAllDuplicatePaymentClusters(
+        clusters: List<WaterPlantRepository.DuplicatePaymentCluster> = repository.findDuplicatePaymentClusters()
+    ): WaterPlantRepository.DuplicateCleanupResult {
+        val result = repository.cleanupDuplicatePaymentClusters(clusters)
+        _userFeedbackMessage.value = result.summaryMessage
+        return result
     }
 
     fun addExpenseCategory(

@@ -80,6 +80,7 @@ fun CustomerDetailScreen(
     val canManageCustomer = viewModel.hasPermission(AppModule.CUSTOMERS, PermissionAction.MANAGE)
     val canAddDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)
     val canReceivePayment = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.ADD)
+    val canDeletePayment = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)
     val canEditCustomerRates = viewModel.hasPermission(AppModule.CUSTOMER_RATES, PermissionAction.EDIT)
     val isAdmin = canDeleteCustomer || canManageCustomer
     val isViewOnly = !canEditCustomer && !canAddDelivery && !canReceivePayment
@@ -95,6 +96,7 @@ fun CustomerDetailScreen(
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showUnsafeDeleteWarningDialog by remember { mutableStateOf(false) }
     var selectedInvoiceForDetail by remember { mutableStateOf<Invoice?>(null) }
+    var paymentToDeleteFromLedger by remember { mutableStateOf<com.example.model.Payment?>(null) }
 
     // Customer Ledger Date Range State (defaults to current month start .. today)
     val ledgerSdf = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
@@ -945,8 +947,75 @@ fun CustomerDetailScreen(
                                                 Text("${pay.date} • ${pay.receiptNumber}", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = TextPrimaryDark)
                                                 Text(pay.paymentMethod.label, fontSize = 9.5.sp, color = TextSecondaryDark)
                                             }
-                                            Text("- Rs. ${pay.amount.toInt()}", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = SuccessGreen)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text("- Rs. ${pay.amount.toInt()}", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = SuccessGreen)
+                                                if (canDeletePayment) {
+                                                    IconButton(
+                                                        onClick = { paymentToDeleteFromLedger = pay },
+                                                        modifier = Modifier
+                                                            .size(28.dp)
+                                                            .testTag("ledger_delete_payment_${pay.id}")
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.DeleteOutline,
+                                                            contentDescription = "Delete Payment",
+                                                            tint = ErrorRed,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
+                                    }
+                                    if (paymentToDeleteFromLedger != null) {
+                                        val targetPay = paymentToDeleteFromLedger!!
+                                        AlertDialog(
+                                            onDismissRequest = { paymentToDeleteFromLedger = null },
+                                            containerColor = Color.White,
+                                            icon = {
+                                                Icon(
+                                                    Icons.Default.DeleteForever,
+                                                    contentDescription = null,
+                                                    tint = ErrorRed,
+                                                    modifier = Modifier.size(32.dp)
+                                                )
+                                            },
+                                            title = {
+                                                Text(
+                                                    text = "Delete Payment Receipt?",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.5.sp,
+                                                    color = ErrorRed
+                                                )
+                                            },
+                                            text = {
+                                                Text(
+                                                    text = "Delete ${targetPay.receiptNumber} (Rs. ${targetPay.amount.toInt()} on ${targetPay.date})? Customer balance, bills, and daily cash closing will recalculate automatically.",
+                                                    fontSize = 11.sp,
+                                                    color = TextPrimaryDark
+                                                )
+                                            },
+                                            confirmButton = {
+                                                Button(
+                                                    onClick = {
+                                                        viewModel.deletePayment(targetPay.id)
+                                                        paymentToDeleteFromLedger = null
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = Color.White),
+                                                    shape = RoundedCornerShape(8.dp)
+                                                ) {
+                                                    Text("Delete", fontWeight = FontWeight.Bold)
+                                                }
+                                            },
+                                            dismissButton = {
+                                                TextButton(onClick = { paymentToDeleteFromLedger = null }) {
+                                                    Text("Cancel", color = TextSecondaryDark)
+                                                }
+                                            }
+                                        )
                                     }
                                 }
                             }

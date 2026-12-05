@@ -29,6 +29,7 @@ import com.example.model.*
 import com.example.ui.components.AdminSeenEyeBadge
 import com.example.ui.components.AiAlertDetailDialog
 import com.example.ui.components.CompactFormTextField
+import com.example.ui.components.DuplicatePaymentCleanupBanner
 import com.example.ui.components.EditMetadataBadge
 import com.example.ui.components.EditableDateField
 import com.example.ui.components.EditedItemBadge
@@ -241,6 +242,10 @@ fun ReceivePaymentScreen(
     val selectedInvoicesTotal = unpaidInvoices.filter { it.id in selectedInvoiceIds }.sumOf { it.balanceDue }
     val unallocatedExcess = (totalSettlementAmount - totalAllocated).coerceAtLeast(0.0)
 
+    val duplicatePaymentClusters = remember(allPayments, canDeletePayment) {
+        if (canDeletePayment) viewModel.findDuplicatePaymentClusters(allPayments) else emptyList()
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -248,6 +253,16 @@ fun ReceivePaymentScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (duplicatePaymentClusters.isNotEmpty()) {
+            item {
+                DuplicatePaymentCleanupBanner(
+                    clusters = duplicatePaymentClusters,
+                    onCleanupCluster = { viewModel.cleanupDuplicatePaymentCluster(it) },
+                    onCleanupAll = { viewModel.cleanupAllDuplicatePaymentClusters(it) }
+                )
+            }
+        }
+
         // -------------------------------------------------------------
         // 1. CUSTOMER SELECTION / PENDING DUES LIST
         // -------------------------------------------------------------

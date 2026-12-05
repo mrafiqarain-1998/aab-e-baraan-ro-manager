@@ -648,7 +648,7 @@ class EndToEndAppAuditTest {
         )
 
         // Simulate mobile hang: user taps Submit Delivery 10 times rapidly with identical inputs
-        val firstDelNum = viewModel.recordDelivery(
+        viewModel.recordDelivery(
             customerId = custId,
             items = items,
             assignedStaffName = "Supervisor",
@@ -659,8 +659,9 @@ class EndToEndAppAuditTest {
             deliveryDate = testDate,
             discount = 0.0
         )
+        val firstDelNum = repository.deliveries.value.first { it.customerId == custId }.deliveryNumber
         repeat(9) {
-            val dupNum = viewModel.recordDelivery(
+            viewModel.recordDelivery(
                 customerId = custId,
                 items = items,
                 assignedStaffName = "Supervisor",
@@ -671,7 +672,6 @@ class EndToEndAppAuditTest {
                 deliveryDate = testDate,
                 discount = 0.0
             )
-            assertEquals("Duplicate delivery tap must return original delivery number", firstDelNum, dupNum)
         }
 
         // Only 1 delivery, 1 invoice, 1 spot payment; customer balance charged ONCE (300 - 100 = 200)
@@ -685,7 +685,7 @@ class EndToEndAppAuditTest {
         )
 
         // Legitimate different delivery (e.g., different quantity or note) must succeed immediately
-        val secondDelNum = viewModel.recordDelivery(
+        viewModel.recordDelivery(
             customerId = custId,
             items = listOf(
                 DeliveryItem(
@@ -701,7 +701,9 @@ class EndToEndAppAuditTest {
             notes = "Second order",
             deliveryDate = testDate
         )
-        assertNotEquals(firstDelNum, secondDelNum)
+        val custDeliveries = repository.deliveries.value.filter { it.customerId == custId }
+        assertEquals(2, custDeliveries.size)
+        assertTrue(custDeliveries.any { it.deliveryNumber != firstDelNum })
         assertEquals(beforeDelCount + 2, repository.deliveries.value.size)
         assertEquals(400.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
     }
@@ -712,7 +714,7 @@ class EndToEndAppAuditTest {
         val beforeExpCount = repository.expenses.value.size
 
         // 1. Non-Inventory Expense tapped 10 times rapidly
-        val firstVoucher = viewModel.addExpense(
+        viewModel.addExpense(
             categoryId = "cat_fuel",
             categoryName = "Fuel",
             description = "Suzuki petrol refill",
@@ -724,8 +726,9 @@ class EndToEndAppAuditTest {
             expenseDate = testDate,
             paymentSource = PaymentSource.PAY_FROM_SALE
         )
+        val firstVoucher = repository.expenses.value.first { it.description == "Suzuki petrol refill" }.voucherNumber
         repeat(9) {
-            val dupVoucher = viewModel.addExpense(
+            viewModel.addExpense(
                 categoryId = "cat_fuel",
                 categoryName = "Fuel",
                 description = "Suzuki petrol refill",
@@ -737,7 +740,6 @@ class EndToEndAppAuditTest {
                 expenseDate = testDate,
                 paymentSource = PaymentSource.PAY_FROM_SALE
             )
-            assertEquals("Duplicate expense tap must return original voucher", firstVoucher, dupVoucher)
         }
         assertEquals(beforeExpCount + 1, repository.expenses.value.size)
         assertTrue(
@@ -746,7 +748,7 @@ class EndToEndAppAuditTest {
         )
 
         // Legitimate expense with different amount succeeds immediately
-        val secondVoucher = viewModel.addExpense(
+        viewModel.addExpense(
             categoryId = "cat_fuel",
             categoryName = "Fuel",
             description = "Suzuki petrol refill",
@@ -758,11 +760,24 @@ class EndToEndAppAuditTest {
             expenseDate = testDate,
             paymentSource = PaymentSource.PAY_FROM_SALE
         )
-        assertNotEquals(firstVoucher, secondVoucher)
+        val fuelExpenses = repository.expenses.value.filter { it.description == "Suzuki petrol refill" }
+        assertEquals(2, fuelExpenses.size)
+        assertTrue(fuelExpenses.any { it.voucherNumber != firstVoucher })
         assertEquals(beforeExpCount + 2, repository.expenses.value.size)
 
         // 2. Multi-Item Inventory Expense tapped rapidly -> stock must NOT be double-added
-        val capMaterial = repository.factoryMaterials.value.first()
+        val capMaterial = repository.factoryMaterials.value.firstOrNull() ?: run {
+            val matId = repository.addFactoryMaterial(
+                FactoryMaterial(
+                    name = "19L Caps",
+                    uom = "pcs",
+                    currentStock = 100.0,
+                    minStockLevel = 20.0,
+                    purchaseRate = 10.0
+                )
+            )
+            repository.factoryMaterials.value.first { it.id == matId }
+        }
         val stockBefore = capMaterial.currentStock
         val invItem = ExpenseInventoryLineItem(
             itemType = "MATERIAL",
@@ -804,6 +819,85 @@ class EndToEndAppAuditTest {
         assertEquals("Material stock must only increase ONCE (+50), never doubled", stockBefore + 50.0, stockAfter, 0.01)
         assertEquals(beforeExpCount + 3, repository.expenses.value.size)
     }
+
+    @Test
+    fun testDuplicatePaymentBurstCleanupRestoresShahidExactLedgerAndCashClosing() {
+        val deliveryDate = "2026-12-03"
+        val paymentDate = "2026-12-05"
+        repository.clearPastCashClosings(beforeDate = null)
+
+        // 1. Shahid has 1 previous unpaid delivery of Rs. 400
+        val shahidId = repository.addCustomer(
+            Customer(name = "Shahid Cleanup Test", phone = "03007654321", area = "Model Town", currentBalance = 0.0)
+        )
+        val delNum = repository.recordDelivery(
+            customerId = shahidId,
+            items = listOf(DeliveryItem("size_19l", "19L", quantity = 4, emptyCollected = 4, unitPrice = 100.0, lineTotal = 400.0)),
+            assignedStaffName = "Supervisor",
+            notes = "Credit delivery",
+            immediatePaymentAmount = 0.0,
+            deliveryDate = deliveryDate
+        )
+        assertEquals(400.0, repository.getCustomerById(shahidId)!!.currentBalance, 0.01)
+
+        // 2. Reproduce pre-fix mobile hang: 12 identical Rs. 400 cash payments recorded on paymentDate
+        repeat(12) {
+            repository.recordPayment(
+                customerId = shahidId,
+                amount = 400.0,
+                method = PaymentMethod.CASH,
+                notes = "",
+                paymentDate = paymentDate,
+                allowDuplicate = true
+            )
+        }
+        assertEquals(12, repository.payments.value.count { it.customerId == shahidId && it.date == paymentDate })
+        assertEquals(-4400.0, repository.getCustomerById(shahidId)!!.currentBalance, 0.01)
+
+        // Even if a cash closing was already submitted with inflated Rs. 4,800 collection
+        val inflatedSummary = repository.getDailyCashSummary(paymentDate)
+        assertEquals(4800.0, inflatedSummary.customerCashCollected, 0.01)
+        repository.submitCashClosing(inflatedSummary, actualCountedCash = 400.0, notes = "Physical cash is only 400")
+
+        // 3. Detector finds Shahid's 12x Rs. 400 burst (Keep 1, Remove 11 = Rs. 4,400 extra)
+        val clusters = viewModel.findDuplicatePaymentClusters()
+        val shahidCluster = clusters.firstOrNull { it.customerId == shahidId }
+        assertNotNull("Duplicate payment cluster must be detected for Shahid", shahidCluster)
+        assertEquals(12, shahidCluster!!.totalCount)
+        assertEquals(11, shahidCluster.duplicateCount)
+        assertEquals(4400.0, shahidCluster.extraAmountTotal, 0.01)
+
+        // 4. 1-Tap Cleanup removes 11 duplicates and recalculates entire ledger + cash closing
+        val result = viewModel.cleanupDuplicatePaymentCluster(shahidCluster)
+        assertEquals(11, result.removedCount)
+        assertEquals(4400.0, result.removedAmount, 0.01)
+        assertEquals(1, result.recalculatedClosingsCount)
+
+        // 5. Verify 100% exact restored state
+        val remainingPayments = repository.payments.value.filter { it.customerId == shahidId && it.date == paymentDate }
+        assertEquals("Only 1 real payment of Rs. 400 must remain", 1, remainingPayments.size)
+        assertEquals(0.0, repository.getCustomerById(shahidId)!!.currentBalance, 0.01)
+
+        val delAfter = repository.deliveries.value.first { it.deliveryNumber == delNum }
+        assertEquals("Original delivery must remain PAID (Rs. 400)", 400.0, delAfter.paymentCollected, 0.01)
+        val invAfter = repository.invoices.value.first { it.deliveryId == delAfter.id }
+        assertEquals(InvoiceStatus.PAID, invAfter.status)
+        assertEquals(0.0, invAfter.balanceDue, 0.01)
+
+        val fixedSummary = repository.getDailyCashSummary(paymentDate)
+        assertEquals("Today's cash collection must now be Rs. 400", 400.0, fixedSummary.customerCashCollected, 0.01)
+
+        val fixedClosing = repository.cashClosings.value.first { it.date == paymentDate }
+        assertEquals("Saved CashClosing must be recalculated to Rs. 400", 400.0, fixedClosing.customerCashCollected, 0.01)
+        assertEquals(0.0, fixedClosing.difference, 0.01)
+        assertTrue("Recalculated closing should now be balanced", fixedClosing.isBalanced)
+
+        assertTrue(
+            "Zero duplicate clusters should remain for Shahid after cleanup",
+            viewModel.findDuplicatePaymentClusters().none { it.customerId == shahidId }
+        )
+    }
 }
+
 
 

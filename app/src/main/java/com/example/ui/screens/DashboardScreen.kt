@@ -34,6 +34,7 @@ import com.example.model.PermissionAction
 import com.example.model.SyncQueueStatus
 import com.example.model.UserRole
 import com.example.model.aggregateDeliveredBottlesBySize
+import com.example.ui.components.DuplicatePaymentCleanupBanner
 import com.example.ui.components.EditedItemBadge
 import com.example.ui.components.FromToDateRangeDialog
 import com.example.ui.components.MetricStatCard
@@ -215,6 +216,12 @@ fun DashboardScreen(
     val emptyCollected = remember(periodDeliveries) {
         periodDeliveries.sumOf { it.totalEmptyCollected }
     }
+    val canCleanDuplicatePayments = user.role == UserRole.ADMIN ||
+        user.isSuperAdmin ||
+        viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)
+    val duplicatePaymentClusters = remember(payments, canCleanDuplicatePayments) {
+        if (canCleanDuplicatePayments) viewModel.findDuplicatePaymentClusters(payments) else emptyList()
+    }
 
     LazyColumn(
         state = listState,
@@ -388,6 +395,16 @@ fun DashboardScreen(
         val pendingClosingDiffsCount = cashClosings.count { it.isDifferencePendingApproval }
         val pendingPasswordResetsCount = passwordResetRequests.count { !it.isResolved }
         val totalPendingApprovals = pendingPaymentsCount + pendingExpensesCount + pendingClosingDiffsCount + pendingPasswordResetsCount
+
+        if (duplicatePaymentClusters.isNotEmpty()) {
+            item {
+                DuplicatePaymentCleanupBanner(
+                    clusters = duplicatePaymentClusters,
+                    onCleanupCluster = { viewModel.cleanupDuplicatePaymentCluster(it) },
+                    onCleanupAll = { viewModel.cleanupAllDuplicatePaymentClusters(it) }
+                )
+            }
+        }
 
         // 2. Primary Financial Cards with Corner Period Filter Button (Today, Yesterday, Weekly, Monthly)
         item {

@@ -8386,71 +8386,377 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
     }
 
-    // Delete Payment
-    fun deletePayment(paymentId: String): Boolean = synchronized(mutationLock) {
-        if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)) return@synchronized false
-        val payment = _payments.value.find { it.id == paymentId } ?: return@synchronized false
-        withSyncAction("Delete Payment ${payment.receiptNumber}") {
-            val totalReversal = payment.amount + payment.discount
-            val customer = getCustomerById(payment.customerId)
-            if (customer != null) {
-                val updatedCust = customer.copy(
-                    currentBalance = customer.currentBalance + totalReversal
-                )
-                applyCustomerDeltaLocalAndCloud(
-                    updatedCust,
-                    mapOf("currentBalance" to totalReversal)
-                )
-            }
-            // Revert linked invoices and deliveries so Dues / Delivery List / Detail stay 100% consistent
-            val touchedDeliveryIds = mutableSetOf<String>()
-            payment.allocations.forEach { alloc ->
-                val inv = _invoices.value.find { it.id == alloc.invoiceId }
-                if (inv != null) {
-                    val newPaid = (inv.paidAmount - alloc.allocatedAmount).coerceAtLeast(0.0)
-                    val newBal = (inv.totalAmount - newPaid).coerceAtLeast(0.0)
-                    val newStatus = when {
-                        newBal <= 0.01 -> InvoiceStatus.PAID
-                        newPaid > 0.01 -> InvoiceStatus.PARTIALLY_PAID
-                        else -> InvoiceStatus.UNPAID
-                    }
-                    updateInvoice(inv.copy(paidAmount = newPaid, balanceDue = newBal, status = newStatus))
-                }
-                _deliveries.value = _deliveries.value.map { del ->
-                    val matchesDel = (del.invoiceId.isNotBlank() && del.invoiceId == alloc.invoiceId) ||
-                        del.id == alloc.invoiceId ||
-                        "inv_${del.id}" == alloc.invoiceId ||
-                        (inv != null && del.id == inv.deliveryId)
-                    if (matchesDel) {
-                        touchedDeliveryIds.add(del.id)
-                        val newDelPaid = (del.paymentCollected - alloc.allocatedAmount).coerceAtLeast(0.0)
-                        val baseMode = if (del.paymentMethod.contains("Online", true) || del.paymentMethod.contains("Bank", true)) "Online" else "Cash"
-                        val newMethod = when {
-                            newDelPaid <= 0.01 -> "Unpaid"
-                            newDelPaid + 0.01 >= del.totalAmount -> baseMode
-                            else -> "Partial ($baseMode)"
-                        }
-                        del.copy(paymentCollected = newDelPaid, paymentMethod = newMethod)
-                    } else del
-                }
-            }
-            if (touchedDeliveryIds.isNotEmpty()) {
-                storage.saveDeliveries(_deliveries.value)
-                _deliveries.value.filter { it.id in touchedDeliveryIds }.forEach { del ->
-                    syncDocument("deliveries", del.id, del)
-                }
+    data class DuplicatePaymentCluster(
+        val clusterKey: String,
+        val customerId: String,
+        val customerName: String,
+        val date: String,
+        val amount: Double,
+        val discount: Double,
+        val paymentMethod: PaymentMethod,
+        val keepPayment: Payment,
+        val duplicatePayments: List<Payment>
+    ) {
+        val totalCount: Int get() = 1 + duplicatePayments.size
+        val duplicateCount: Int get() = duplicatePayments.size
+        val extraAmountTotal: Double get() = duplicatePayments.sumOf { it.amount }
+        val extraDiscountTotal: Double get() = duplicatePayments.sumOf { it.discount }
+    }
+
+    data class DuplicateCleanupResult(
+        val removedCount: Int,
+        val removedAmount: Double,
+        val affectedCustomers: Int,
+        val recalculatedClosingsCount: Int,
+        val summaryMessage: String
+    )
+
+    /**
+     * Detects rapid burst duplicate payments (e.g. device hang causing repeated taps on Receive Payment).
+     * Groups payments with the same customer, date, payment method, amount, discount, and notes whose
+     * timestamps fall within [windowMinutes] of each other. Always keeps the earliest payment that has
+     * invoice/delivery allocations so the customer's original bill stays properly PAID.
+     */
+    fun findDuplicatePaymentClusters(
+        paymentsList: List<Payment> = _payments.value,
+        windowMinutes: Long = 10L
+    ): List<DuplicatePaymentCluster> {
+        val windowMillis = windowMinutes.coerceAtLeast(1L) * 60_000L
+        val clusters = mutableListOf<DuplicatePaymentCluster>()
+
+        val grouped = paymentsList
+            .filter { (it.amount + it.discount) > 0.01 }
+            .groupBy { p ->
+                "${p.customerId}|${p.date}|${p.paymentMethod.name}|${Math.round(p.amount * 100)}|${Math.round(p.discount * 100)}|${p.notes.trim().lowercase(Locale.US)}"
             }
 
-            _payments.value = _payments.value.filter { it.id != paymentId }
-            storage.savePayments(_payments.value)
-            deleteDocument("payments", paymentId)
-            appendAuditLog(AuditActionType.DELETE, AppModule.PAYMENTS_BALANCES, paymentId, "${payment.receiptNumber} • ${payment.customerName}", previousValue = "Rs. ${payment.amount.toInt()}")
+        grouped.forEach { (key, list) ->
+            if (list.size < 2) return@forEach
+            val sorted = list.sortedWith(
+                compareBy<Payment> { it.createdAt }
+                    .thenBy { it.receiptNumber }
+                    .thenBy { it.id }
+            )
+            var currentBurst = mutableListOf(sorted.first())
+            val bursts = mutableListOf<List<Payment>>()
+            for (i in 1 until sorted.size) {
+                val prev = currentBurst.last()
+                val curr = sorted[i]
+                val gap = kotlin.math.abs(curr.createdAt - prev.createdAt)
+                if (gap <= windowMillis || prev.createdAt == 0L || curr.createdAt == 0L) {
+                    currentBurst.add(curr)
+                } else {
+                    if (currentBurst.size >= 2) bursts.add(currentBurst.toList())
+                    currentBurst = mutableListOf(curr)
+                }
+            }
+            if (currentBurst.size >= 2) bursts.add(currentBurst.toList())
+
+            bursts.forEachIndexed { idx, burst ->
+                // Prefer keeping the earliest entry that holds actual invoice/delivery allocations
+                val keep = burst.firstOrNull { it.allocations.isNotEmpty() } ?: burst.first()
+                val dups = burst.filter { it.id != keep.id }
+                if (dups.isNotEmpty()) {
+                    clusters.add(
+                        DuplicatePaymentCluster(
+                            clusterKey = "${key}_$idx",
+                            customerId = keep.customerId,
+                            customerName = keep.customerName,
+                            date = keep.date,
+                            amount = keep.amount,
+                            discount = keep.discount,
+                            paymentMethod = keep.paymentMethod,
+                            keepPayment = keep,
+                            duplicatePayments = dups
+                        )
+                    )
+                }
+            }
+        }
+
+        return clusters.sortedWith(
+            compareByDescending<DuplicatePaymentCluster> { it.date }
+                .thenByDescending { it.extraAmountTotal }
+        )
+    }
+
+    /**
+     * Recalculates any already-saved CashClosing records on or after [fromDate] in chronological order
+     * so Cash Collection, Opening Cash carry-forward, Expected Drawer Closing, and Differences stay
+     * 100% accurate after deleting/cleaning duplicate payments.
+     */
+    private fun recalculateCashClosingsFromDateLocked(fromDate: String): Int {
+        if (fromDate.isBlank()) return 0
+        val affectedDates = _cashClosings.value
+            .filter { it.date >= fromDate }
+            .map { it.date }
+            .distinct()
+            .sorted()
+        if (affectedDates.isEmpty()) return 0
+
+        var updatedCount = 0
+        val updatedClosings = mutableListOf<CashClosing>()
+        for (closingDate in affectedDates) {
+            val existing = _cashClosings.value.firstOrNull { it.date == closingDate } ?: continue
+            val freshSummary = getDailyCashSummary(closingDate)
+            val newDiff = existing.actualClosingCash - freshSummary.expectedClosingCash
+            val balanced = kotlin.math.abs(newDiff) < 0.01
+            val newApprovalStatus = when {
+                balanced -> "APPROVED"
+                existing.effectiveApprovalStatus == "APPROVED" && kotlin.math.abs(existing.difference - newDiff) < 0.01 -> "APPROVED"
+                else -> "PENDING"
+            }
+            val updated = existing.copy(
+                openingCash = freshSummary.openingCash,
+                customerCashCollected = freshSummary.customerCashCollected,
+                otherCashIncome = freshSummary.otherCashIncome,
+                cashExpenses = freshSummary.cashExpenses,
+                cashRefunds = freshSummary.cashRefunds,
+                expectedClosingCash = freshSummary.expectedClosingCash,
+                difference = newDiff,
+                isApprovedByOwner = newApprovalStatus == "APPROVED",
+                approvalStatus = newApprovalStatus
+            )
+            _cashClosings.value = _cashClosings.value.map { if (it.id == updated.id) updated else it }
+            updatedClosings.add(updated)
+            updatedCount++
+        }
+        if (updatedCount > 0) {
+            storage.saveCashClosings(_cashClosings.value)
+            updatedClosings.forEach { cc -> syncDocument("cashClosings", cc.id, cc) }
+        }
+        return updatedCount
+    }
+
+    /**
+     * Internal locked payment deletion helper that cleanly reverts customer balance, linked invoices,
+     * linked deliveries, local storage, Room cache, and Firestore cloud document.
+     */
+    private fun deletePaymentLocked(paymentId: String, recordAuditAndNotify: Boolean): Payment? {
+        val payment = _payments.value.find { it.id == paymentId } ?: return null
+        val totalReversal = payment.amount + payment.discount
+        val customer = getCustomerById(payment.customerId)
+        var updatedCustSnapshot: Customer? = null
+        if (customer != null) {
+            val updatedCust = customer.copy(
+                currentBalance = customer.currentBalance + totalReversal
+            )
+            updatedCustSnapshot = updatedCust
+            applyCustomerDeltaLocalAndCloud(
+                updatedCust,
+                mapOf("currentBalance" to totalReversal)
+            )
+        }
+        // Revert linked invoices and deliveries so Dues / Delivery List / Detail stay 100% consistent
+        val touchedDeliveryIds = mutableSetOf<String>()
+        payment.allocations.forEach { alloc ->
+            val inv = _invoices.value.find { it.id == alloc.invoiceId }
+            if (inv != null) {
+                val newPaid = (inv.paidAmount - alloc.allocatedAmount).coerceAtLeast(0.0)
+                val newBal = (inv.totalAmount - newPaid).coerceAtLeast(0.0)
+                val newStatus = when {
+                    newBal <= 0.01 -> InvoiceStatus.PAID
+                    newPaid > 0.01 -> InvoiceStatus.PARTIALLY_PAID
+                    else -> InvoiceStatus.UNPAID
+                }
+                updateInvoice(inv.copy(paidAmount = newPaid, balanceDue = newBal, status = newStatus))
+            }
+            _deliveries.value = _deliveries.value.map { del ->
+                val matchesDel = (del.invoiceId.isNotBlank() && del.invoiceId == alloc.invoiceId) ||
+                    del.id == alloc.invoiceId ||
+                    "inv_${del.id}" == alloc.invoiceId ||
+                    (inv != null && del.id == inv.deliveryId)
+                if (matchesDel) {
+                    touchedDeliveryIds.add(del.id)
+                    val newDelPaid = (del.paymentCollected - alloc.allocatedAmount).coerceAtLeast(0.0)
+                    val baseMode = if (del.paymentMethod.contains("Online", true) || del.paymentMethod.contains("Bank", true)) "Online" else "Cash"
+                    val newMethod = when {
+                        newDelPaid <= 0.01 -> "Unpaid"
+                        newDelPaid + 0.01 >= del.totalAmount -> baseMode
+                        else -> "Partial ($baseMode)"
+                    }
+                    del.copy(paymentCollected = newDelPaid, paymentMethod = newMethod)
+                } else del
+            }
+        }
+        if (touchedDeliveryIds.isNotEmpty()) {
+            storage.saveDeliveries(_deliveries.value)
+            _deliveries.value.filter { it.id in touchedDeliveryIds }.forEach { del ->
+                syncDocument("deliveries", del.id, del)
+            }
+        }
+
+        _payments.value = _payments.value.filter { it.id != paymentId }
+        storage.savePayments(_payments.value)
+        deleteDocument("payments", paymentId)
+
+        // Keep Room cache in sync with reverted deliveries & customer balance
+        val updatedDeliveriesSnapshot = _deliveries.value.filter { it.id in touchedDeliveryIds }
+        scope.launch {
+            try {
+                updatedDeliveriesSnapshot.forEach { del ->
+                    deliveryDao.updateDeliveryPayment(del.id, del.paymentCollected, del.paymentMethod)
+                }
+                updatedCustSnapshot?.let {
+                    customerBalanceDao.upsertCustomerBalance(RoomDataMapper.customerToBalanceEntity(it))
+                }
+            } catch (e: Exception) {
+                Log.w("WaterPlantRepo", "Room deletePayment sync error: ${e.message}")
+            }
+        }
+
+        if (recordAuditAndNotify) {
+            appendAuditLog(
+                AuditActionType.DELETE,
+                AppModule.PAYMENTS_BALANCES,
+                paymentId,
+                "${payment.receiptNumber} • ${payment.customerName}",
+                previousValue = "Rs. ${payment.amount.toInt()}"
+            )
             addNotification(
                 "Payment Deleted",
                 "Payment receipt ${payment.receiptNumber} (Rs. ${payment.amount.toInt()}) deleted.",
                 NotificationSeverity.WARNING
             )
+        }
+        return payment
+    }
+
+    // Delete Payment
+    fun deletePayment(paymentId: String): Boolean = synchronized(mutationLock) {
+        if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)) return@synchronized false
+        val target = _payments.value.find { it.id == paymentId } ?: return@synchronized false
+        withSyncAction("Delete Payment ${target.receiptNumber}") {
+            val deleted = deletePaymentLocked(paymentId, recordAuditAndNotify = true) ?: return@withSyncAction false
+            recalculateCashClosingsFromDateLocked(deleted.date)
             true
+        }
+    }
+
+    /**
+     * Safely removes duplicate payments in one atomic transaction while preserving the 1 real payment,
+     * ensuring the kept payment is properly allocated against the customer's unpaid delivery/invoice,
+     * and recalculating customer balances, invoices, deliveries, daily cash collection, and cash closings.
+     */
+    fun cleanupDuplicatePaymentClusters(clusters: List<DuplicatePaymentCluster>): DuplicateCleanupResult = synchronized(mutationLock) {
+        if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)) {
+            return@synchronized DuplicateCleanupResult(
+                removedCount = 0,
+                removedAmount = 0.0,
+                affectedCustomers = 0,
+                recalculatedClosingsCount = 0,
+                summaryMessage = "Admin delete permission is required to clean duplicate payments."
+            )
+        }
+        if (clusters.isEmpty()) {
+            return@synchronized DuplicateCleanupResult(0, 0.0, 0, 0, "No duplicate payments found.")
+        }
+
+        withSyncAction("Clean Duplicate Payments") {
+            var removedCount = 0
+            var removedAmount = 0.0
+            val affectedCustomerIds = mutableSetOf<String>()
+            var earliestDate: String? = null
+
+            clusters.forEach { cluster ->
+                val keepId = cluster.keepPayment.id
+                cluster.duplicatePayments.forEach { dup ->
+                    if (dup.id != keepId) {
+                        val deleted = deletePaymentLocked(dup.id, recordAuditAndNotify = false)
+                        if (deleted != null) {
+                            removedCount++
+                            removedAmount += deleted.amount
+                            affectedCustomerIds.add(deleted.customerId)
+                            if (earliestDate == null || deleted.date < earliestDate!!) {
+                                earliestDate = deleted.date
+                            }
+                        }
+                    }
+                }
+
+                // Safety verification: ensure the surviving kept payment is allocated against any
+                // still-unpaid invoice/delivery (covers the case where the earliest copy was deleted earlier)
+                val surviving = _payments.value.find { it.id == keepId }
+                if (surviving != null && surviving.allocations.isEmpty() && surviving.totalSettled > 0.01) {
+                    var rem = surviving.totalSettled
+                    val newAllocs = mutableListOf<PaymentAllocation>()
+                    val touchedDelIds = mutableSetOf<String>()
+
+                    val unpaidInvs = getUnpaidInvoicesForCustomer(surviving.customerId)
+                    for (inv in unpaidInvs) {
+                        if (rem <= 0.01) break
+                        if (inv.balanceDue <= 0.01) continue
+                        val allocAmt = kotlin.math.min(rem, inv.balanceDue)
+                        newAllocs.add(PaymentAllocation(inv.id, inv.invoiceNumber, allocAmt))
+                        rem = (rem - allocAmt).coerceAtLeast(0.0)
+                        val newPaid = inv.paidAmount + allocAmt
+                        val newBal = (inv.totalAmount - newPaid).coerceAtLeast(0.0)
+                        val newStatus = if (newBal <= 0.01) InvoiceStatus.PAID else InvoiceStatus.PARTIALLY_PAID
+                        updateInvoice(inv.copy(paidAmount = newPaid, balanceDue = newBal, status = newStatus))
+                        _deliveries.value = _deliveries.value.map { del ->
+                            val matches = (inv.deliveryId.isNotBlank() && del.id == inv.deliveryId) ||
+                                del.invoiceId == inv.id || "inv_${del.id}" == inv.id
+                            if (matches) {
+                                touchedDelIds.add(del.id)
+                                val newDelPaid = (del.paymentCollected + allocAmt).coerceAtMost(del.totalAmount)
+                                val newMethod = if (newDelPaid + 0.01 >= del.totalAmount) surviving.paymentMethod.label else "Partial (${surviving.paymentMethod.label})"
+                                del.copy(paymentCollected = newDelPaid, paymentMethod = newMethod)
+                            } else del
+                        }
+                    }
+                    if (newAllocs.isNotEmpty()) {
+                        val updatedKeep = surviving.copy(
+                            allocations = newAllocs,
+                            advanceCredited = rem.coerceAtLeast(0.0)
+                        )
+                        _payments.value = _payments.value.map { if (it.id == updatedKeep.id) updatedKeep else it }
+                        storage.savePayments(_payments.value)
+                        syncDocument("payments", updatedKeep.id, updatedKeep)
+                        if (touchedDelIds.isNotEmpty()) {
+                            storage.saveDeliveries(_deliveries.value)
+                            val snap = _deliveries.value.filter { it.id in touchedDelIds }
+                            snap.forEach { del -> syncDocument("deliveries", del.id, del) }
+                            scope.launch {
+                                try {
+                                    snap.forEach { del -> deliveryDao.updateDeliveryPayment(del.id, del.paymentCollected, del.paymentMethod) }
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+            }
+
+            val recalculatedClosings = earliestDate?.let { recalculateCashClosingsFromDateLocked(it) } ?: 0
+
+            val msg = if (removedCount > 0) {
+                "Cleaned $removedCount duplicate payment${if (removedCount > 1) "s" else ""} (Rs. ${removedAmount.toInt()} removed) — Customer balances, bills & cash drawer recalculated."
+            } else {
+                "No duplicate payments needed removal."
+            }
+
+            if (removedCount > 0) {
+                appendAuditLog(
+                    AuditActionType.DELETE,
+                    AppModule.PAYMENTS_BALANCES,
+                    "dup_cleanup_${System.currentTimeMillis()}",
+                    "Cleaned $removedCount duplicate payments (${affectedCustomerIds.size} customer(s))",
+                    previousValue = "Extra Rs. ${removedAmount.toInt()}",
+                    updatedValue = "Kept 1 payment per burst • $recalculatedClosings closing(s) refreshed"
+                )
+                addNotification(
+                    "Duplicate Payments Cleaned",
+                    msg,
+                    NotificationSeverity.SUCCESS
+                )
+            }
+
+            DuplicateCleanupResult(
+                removedCount = removedCount,
+                removedAmount = removedAmount,
+                affectedCustomers = affectedCustomerIds.size,
+                recalculatedClosingsCount = recalculatedClosings,
+                summaryMessage = msg
+            )
         }
     }
 
