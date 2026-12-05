@@ -97,10 +97,11 @@ class ModernTransactionActionsTest {
         )
 
         val viewerNames = merged.map { it.userName }.toSet()
+        assertTrue("Creator should always be present in seen list: $viewerNames", "Muhammad Rafiq (Admin)" in viewerNames)
         assertTrue("Supervisor view should be present: $viewerNames", "Imran Supervisor" in viewerNames)
         assertTrue("View-Only view should be present: $viewerNames", "Salman Auditor" in viewerNames)
         assertTrue("Admin view should be present: $viewerNames", "Rafiq Admin" in viewerNames)
-        assertEquals("Each user should have a distinct receipt", 3, merged.size)
+        assertEquals("Creator plus 3 distinct viewers should each have a distinct receipt", 4, merged.size)
 
         // Verify persistence across repository reload
         WaterPlantRepository.resetInstanceForTesting()
@@ -110,7 +111,7 @@ class ModernTransactionActionsTest {
             recordId = expense.id,
             legacyViewedBy = emptyList()
         )
-        assertEquals("All 3 view receipts should survive restart", 3, reloadedMerged.size)
+        assertEquals("Creator plus all 3 view receipts should survive restart", 4, reloadedMerged.size)
     }
 
     @Test

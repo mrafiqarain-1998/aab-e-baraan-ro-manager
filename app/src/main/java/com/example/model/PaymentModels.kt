@@ -37,7 +37,8 @@ data class Payment(
     val lastEditedAt: Long = 0L,
     val lastEditedBy: String = "",
     val lastEditedByUid: String = "",
-    val editHistory: List<RecordEditHistoryEntry> = emptyList()
+    val editHistory: List<RecordEditHistoryEntry> = emptyList(),
+    val viewedBy: List<RecordViewEntry> = emptyList()
 ) {
     val totalSettled: Double get() = amount + discount
 }

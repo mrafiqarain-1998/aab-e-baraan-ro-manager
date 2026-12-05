@@ -686,7 +686,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         deliveryDate: String? = null,
         discount: Double = 0.0
     ) {
-        val delNum = repository.recordDelivery(
+        val (delNum, wasDuplicateBlocked) = repository.recordDeliveryGuarded(
             customerId = customerId,
             items = items,
             assignedStaffName = assignedStaffName,
@@ -697,6 +697,10 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             deliveryDate = deliveryDate,
             discount = discount
         )
+        if (wasDuplicateBlocked) {
+            _userFeedbackMessage.value = "Duplicate delivery blocked — $delNum was already recorded just now."
+            return
+        }
         if (delNum.startsWith("DEL-")) {
             _userFeedbackMessage.value = "Delivery $delNum recorded! Invoice generated."
             val custName = repository.customers.value.firstOrNull { it.id == customerId }?.name.orEmpty()
@@ -728,7 +732,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         paymentDate: String? = null,
         discount: Double = 0.0
     ): Payment {
-        val payment = repository.recordPayment(
+        val (payment, wasDuplicateBlocked) = repository.recordPaymentGuarded(
             customerId = customerId,
             amount = amount,
             method = method,
@@ -737,6 +741,10 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             paymentDate = paymentDate,
             discount = discount
         )
+        if (wasDuplicateBlocked) {
+            _userFeedbackMessage.value = "Duplicate payment blocked — Rs. ${amount.toInt()} (${payment.receiptNumber}) was already recorded just now."
+            return payment
+        }
         _userFeedbackMessage.value = if (discount > 0.0) {
             "Receipt ${payment.receiptNumber} generated! (Discount Rs. ${discount.toInt()} applied)"
         } else {
@@ -761,7 +769,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         staffMemberId: String = "",
         staffMemberName: String = ""
     ) {
-        val voucher = repository.addExpense(
+        val (voucher, wasDuplicateBlocked) = repository.addExpenseGuarded(
             categoryId = categoryId,
             categoryName = categoryName,
             description = description,
@@ -776,6 +784,10 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             staffMemberId = staffMemberId,
             staffMemberName = staffMemberName
         )
+        if (wasDuplicateBlocked) {
+            _userFeedbackMessage.value = "Duplicate expense blocked — $voucher was already recorded just now."
+            return
+        }
         if (voucher.isNotBlank()) {
             _userFeedbackMessage.value = "Expense voucher $voucher saved!"
             speakIfVoiceEnabled { speakExpenseSaved(amount) }

@@ -105,12 +105,16 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val currentSet = _seenRecordKeys.value
         val needsNew = newKey !in currentSet
         val needsEdit = editKey != null && editKey !in currentSet
-        if (!needsNew && !needsEdit) return
-        var updated = currentSet
-        if (needsNew) updated = updated + newKey
-        if (needsEdit && editKey != null) updated = updated + editKey
-        _seenRecordKeys.value = updated
-        storage.saveSeenRecordKeys(currentUserSeenBucketKey(), updated)
+        if (needsNew || needsEdit) {
+            var updated = currentSet
+            if (needsNew) updated = updated + newKey
+            if (needsEdit && editKey != null) updated = updated + editKey
+            _seenRecordKeys.value = updated
+            storage.saveSeenRecordKeys(currentUserSeenBucketKey(), updated)
+        }
+        if (normalizedType == "delivery" || normalizedType == "expense" || normalizedType == "payment") {
+            recordTransactionViewed(normalizedType, recordId)
+        }
     }
 
     fun markRecordEditSeen(type: String, recordId: String, lastEditedAt: Long) {
@@ -2779,17 +2783,51 @@ class WaterPlantRepository private constructor(private val context: Context) {
         immediatePaymentAmount: Double = 0.0,
         paymentMethod: PaymentMethod = PaymentMethod.CASH,
         deliveryDate: String? = null,
-        discount: Double = 0.0
+        discount: Double = 0.0,
+        allowDuplicate: Boolean = false
     ): String {
+        return recordDeliveryGuarded(
+            customerId = customerId,
+            items = items,
+            assignedStaffName = assignedStaffName,
+            notes = notes,
+            deliveryCharges = deliveryCharges,
+            immediatePaymentAmount = immediatePaymentAmount,
+            paymentMethod = paymentMethod,
+            deliveryDate = deliveryDate,
+            discount = discount,
+            allowDuplicate = allowDuplicate
+        ).first
+    }
+
+    /**
+     * Thread-safe duplicate-guarded delivery recorder.
+     * Prevents lag/hang multi-tap duplicate deliveries by blocking identical deliveries
+     * (same customer, date, items, totals, payment, discount, notes) within a 30-second window.
+     * Returns Pair(deliveryNumberOrError, wasDuplicateBlocked).
+     */
+    fun recordDeliveryGuarded(
+        customerId: String,
+        items: List<DeliveryItem>,
+        assignedStaffName: String,
+        notes: String,
+        deliveryCharges: Double = 0.0,
+        immediatePaymentAmount: Double = 0.0,
+        paymentMethod: PaymentMethod = PaymentMethod.CASH,
+        deliveryDate: String? = null,
+        discount: Double = 0.0,
+        allowDuplicate: Boolean = false
+    ): Pair<String, Boolean> {
         if (!hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)) {
-            return if (_currentUser.value.role == UserRole.VIEW_ONLY) {
+            val msg = if (_currentUser.value.role == UserRole.VIEW_ONLY) {
                 "View-only accounts cannot record deliveries"
             } else {
                 "Your account does not have permission to record deliveries"
             }
+            return Pair(msg, false)
         }
         synchronized(mutationLock) {
-            val customer = getCustomerById(customerId) ?: return "Customer not found"
+            val customer = getCustomerById(customerId) ?: return Pair("Customer not found", false)
             val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
             val effectiveDate = if (!deliveryDate.isNullOrBlank()) deliveryDate else todayStr
             val timeStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
@@ -2813,6 +2851,35 @@ class WaterPlantRepository private constructor(private val context: Context) {
             val totalAmount = (subtotal + cleanCharges - cleanDiscount).coerceAtLeast(0.0)
             val fullCount = sanitizedItems.sumOf { it.quantity }
             val emptyCount = sanitizedItems.sumOf { it.emptyCollected }
+            val cleanNotes = notes.trim()
+            val nowMillis = System.currentTimeMillis()
+            val incomingSignature = sanitizedItems.map {
+                "${it.bottleSizeId}|${it.variantId}|${it.quantity}|${it.emptyCollected}|${kotlin.math.round(it.lineTotal * 100)}"
+            }
+
+            if (!allowDuplicate && (fullCount > 0 || emptyCount > 0)) {
+                val recentDuplicate = _deliveries.value.firstOrNull { existing ->
+                    existing.status != DeliveryStatus.CANCELLED &&
+                        existing.customerId == customerId &&
+                        existing.date == effectiveDate &&
+                        kotlin.math.abs(existing.totalAmount - totalAmount) < 0.01 &&
+                        kotlin.math.abs(existing.paymentCollected - immediatePaymentAmount) < 0.01 &&
+                        kotlin.math.abs(existing.discount - cleanDiscount) < 0.01 &&
+                        kotlin.math.abs(existing.deliveryCharges - cleanCharges) < 0.01 &&
+                        existing.notes.trim() == cleanNotes &&
+                        (nowMillis - existing.createdAt) in 0L..30_000L &&
+                        existing.items.map {
+                            "${it.bottleSizeId}|${it.variantId}|${it.quantity}|${it.emptyCollected}|${kotlin.math.round(it.lineTotal * 100)}"
+                        } == incomingSignature
+                }
+                if (recentDuplicate != null) {
+                    Log.w(
+                        "WaterPlantRepo",
+                        "Blocked rapid duplicate delivery for customer=$customerId total=$totalAmount (existing=${recentDuplicate.deliveryNumber})"
+                    )
+                    return Pair(recentDuplicate.deliveryNumber, true)
+                }
+            }
 
             val delId = nextRecordId("del")
             val delNumber = "DEL-${_deliveries.value.size + 501}"
@@ -2845,10 +2912,11 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 notes = notes,
                 invoiceId = invId,
                 createdBy = _currentUser.value.name,
-                createdByUid = _currentUser.value.id.ifBlank { _currentUser.value.uid }
+                createdByUid = _currentUser.value.id.ifBlank { _currentUser.value.uid },
+                viewedBy = listOfNotNull(buildCurrentUserViewEntry())
             )
-            markRecordSeen("delivery", delId)
             _deliveries.value = listOf(delivery) + _deliveries.value
+            markRecordSeen("delivery", delId)
 
             // 1. Generate Invoice
             val invoicePaid = kotlin.math.min(immediatePaymentAmount, totalAmount)
@@ -2997,10 +3065,11 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     isAcknowledged = isAdmin, // Admin auto-cleared; Staff/Supervisor starts Unsettle until Admin clears
                     acknowledgedBy = if (isAdmin) _currentUser.value.name else "",
                     businessId = activePlant,
-                    createdByUid = _currentUser.value.id.ifBlank { _currentUser.value.uid }
+                    createdByUid = _currentUser.value.id.ifBlank { _currentUser.value.uid },
+                    viewedBy = listOfNotNull(buildCurrentUserViewEntry(nowMillis))
                 )
-                markRecordSeen("payment", payment.id)
                 _payments.value = listOf(payment) + _payments.value
+                markRecordSeen("payment", payment.id)
                 storage.savePayments(_payments.value)
                 syncDocument("payments", payment.id, payment)
             }
@@ -3015,7 +3084,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 NotificationSeverity.SUCCESS
             )
 
-            delNumber
+            Pair(delNumber, false)
             }
         }
     }
@@ -3035,8 +3104,39 @@ class WaterPlantRepository private constructor(private val context: Context) {
         notes: String = "",
         receivedBy: String = _currentUser.value.name,
         paymentDate: String? = null,
-        discount: Double = 0.0
+        discount: Double = 0.0,
+        allowDuplicate: Boolean = false
     ): Payment {
+        return recordPaymentGuarded(
+            customerId = customerId,
+            amount = amount,
+            method = method,
+            manualAllocations = manualAllocations,
+            notes = notes,
+            receivedBy = receivedBy,
+            paymentDate = paymentDate,
+            discount = discount,
+            allowDuplicate = allowDuplicate
+        ).first
+    }
+
+    /**
+     * Thread-safe duplicate-guarded payment recorder.
+     * Prevents lag/hang multi-tap duplicate payments by blocking identical payments
+     * (same customer, date, method, amount, discount, notes) within a 30-second window.
+     * Returns Pair(payment, wasDuplicateBlocked).
+     */
+    fun recordPaymentGuarded(
+        customerId: String,
+        amount: Double,
+        method: PaymentMethod,
+        manualAllocations: Map<String, Double>? = null,
+        notes: String = "",
+        receivedBy: String = _currentUser.value.name,
+        paymentDate: String? = null,
+        discount: Double = 0.0,
+        allowDuplicate: Boolean = false
+    ): Pair<Payment, Boolean> {
         if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.ADD)) throw IllegalStateException("Account cannot record payments")
         synchronized(mutationLock) {
             val customer = getCustomerById(customerId) ?: throw IllegalArgumentException("Customer not found")
@@ -3045,6 +3145,28 @@ class WaterPlantRepository private constructor(private val context: Context) {
             val totalSettlement = cleanAmount + cleanDiscount
             val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
             val effectivePaymentDate = paymentDate?.trim()?.takeIf { it.isNotBlank() } ?: todayStr
+            val cleanNotes = notes.trim()
+            val nowMillis = System.currentTimeMillis()
+
+            if (!allowDuplicate && totalSettlement > 0.0) {
+                val recentDuplicate = _payments.value.firstOrNull { existing ->
+                    existing.customerId == customerId &&
+                        existing.date == effectivePaymentDate &&
+                        existing.paymentMethod == method &&
+                        kotlin.math.abs(existing.amount - cleanAmount) < 0.01 &&
+                        kotlin.math.abs(existing.discount - cleanDiscount) < 0.01 &&
+                        existing.notes.trim() == cleanNotes &&
+                        (nowMillis - existing.createdAt) in 0L..30_000L
+                }
+                if (recentDuplicate != null) {
+                    Log.w(
+                        "WaterPlantRepo",
+                        "Blocked rapid duplicate payment for customer=$customerId amount=$cleanAmount (existing=${recentDuplicate.receiptNumber})"
+                    )
+                    return Pair(recentDuplicate, true)
+                }
+            }
+
             val receiptNumber = "RCT-${_payments.value.size + 101}"
             val paymentId = nextRecordId("pay")
 
@@ -3171,10 +3293,11 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 isAcknowledged = isAdmin, // Admin auto-cleared; Staff/Supervisor starts Unsettle until Admin clears
                 acknowledgedBy = if (isAdmin) _currentUser.value.name else "",
                 businessId = activePlant,
-                createdByUid = _currentUser.value.id.ifBlank { _currentUser.value.uid }
+                createdByUid = _currentUser.value.id.ifBlank { _currentUser.value.uid },
+                viewedBy = listOfNotNull(buildCurrentUserViewEntry(nowMillis))
             )
-            markRecordSeen("payment", paymentId)
             _payments.value = listOf(payment) + _payments.value
+            markRecordSeen("payment", paymentId)
             storage.savePayments(_payments.value)
             storage.saveInvoices(_invoices.value)
             storage.saveDeliveries(_deliveries.value) // Persist updated delivery paid status!
@@ -3212,7 +3335,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 NotificationSeverity.SUCCESS
             )
 
-            payment
+            Pair(payment, false)
             }
         }
     }
@@ -3261,19 +3384,54 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
     }
 
+    private fun resolveCanonicalUserAccount(userId: String, userName: String): UserAccount? {
+        val cleanId = userId.trim()
+        val cleanName = userName.trim()
+        return _userAccounts.value.find { acc ->
+            (cleanId.isNotBlank() && (
+                acc.id.trim().equals(cleanId, ignoreCase = true) ||
+                    acc.uid.trim().equals(cleanId, ignoreCase = true) ||
+                    acc.username.trim().equals(cleanId, ignoreCase = true) ||
+                    acc.googleEmail.trim().equals(cleanId, ignoreCase = true)
+                )) ||
+                (cleanName.isNotBlank() && (
+                    acc.name.trim().equals(cleanName, ignoreCase = true) ||
+                        acc.username.trim().equals(cleanName, ignoreCase = true)
+                    ))
+        }
+    }
+
+    private fun buildCurrentUserViewEntry(timestamp: Long = System.currentTimeMillis()): RecordViewEntry? {
+        val user = _currentUser.value
+        val uid = user.id.ifBlank { user.uid }.ifBlank { user.username }.trim()
+        val displayName = user.name.ifBlank { user.username }.ifBlank { "User" }.trim()
+        if (uid.isBlank() && displayName.isBlank()) return null
+        return RecordViewEntry(
+            userId = uid.ifBlank { displayName },
+            userName = displayName,
+            userRole = user.role.displayName,
+            viewedAt = timestamp
+        )
+    }
+
     /**
-     * Records that the currently logged-in user viewed a Delivery or Expense transaction in detail.
+     * Records that the currently logged-in user viewed or created a Delivery, Expense, or Payment.
      * Uses an atomic per-user-per-record document under `transactionViews` so multiple users
      * (Admin, Supervisor, Delivery Boy, Accountant, View-Only) NEVER overwrite each other's Seen status
-     * and never cause false conflicts on the main Delivery or Expense document.
+     * and never cause false conflicts on the main transaction document.
      */
     fun recordTransactionViewed(type: String, recordId: String) {
         if (recordId.isBlank()) return
         val normType = type.trim().lowercase(Locale.ENGLISH)
-        if (normType != "delivery" && normType != "expense") return
+        if (normType != "delivery" && normType != "expense" && normType != "payment") return
         val user = _currentUser.value
-        val uid = user.id.ifBlank { user.uid }.ifBlank { user.username }.trim()
-        val displayName = user.name.ifBlank { user.username }.ifBlank { "User" }.trim()
+        val matchedAcc = resolveCanonicalUserAccount(
+            user.id.ifBlank { user.uid }.ifBlank { user.username },
+            user.name.ifBlank { user.username }
+        )
+        val uid = matchedAcc?.id?.takeIf { it.isNotBlank() }
+            ?: user.id.ifBlank { user.uid }.ifBlank { user.username }.trim()
+        val displayName = user.name.ifBlank { matchedAcc?.name.orEmpty() }.ifBlank { user.username }.ifBlank { "User" }.trim()
         val roleName = user.role.displayName
         if (uid.isBlank()) return
 
@@ -3306,7 +3464,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
             storage.saveTransactionViews(updatedViews)
             syncDocument("transactionViews", receiptId, receipt)
 
-            // Also update local Delivery/Expense viewedBy cache in memory without overwriting the remote Delivery/Expense doc
+            // Also update local Delivery/Expense/Payment viewedBy cache in memory without overwriting the remote doc
             val newEntry = RecordViewEntry(
                 userId = uid,
                 userName = displayName,
@@ -3332,6 +3490,15 @@ class WaterPlantRepository private constructor(private val context: Context) {
                         storage.saveExpenses(_expenses.value)
                     }
                 }
+                "payment" -> {
+                    val existing = _payments.value.find { it.id == recordId }
+                    if (existing != null) {
+                        val merged = mergeViewEntries(existing.viewedBy, listOf(newEntry))
+                        val updatedPay = existing.copy(viewedBy = merged)
+                        _payments.value = _payments.value.map { if (it.id == recordId) updatedPay else it }
+                        storage.savePayments(_payments.value)
+                    }
+                }
             }
         }
     }
@@ -3342,18 +3509,80 @@ class WaterPlantRepository private constructor(private val context: Context) {
     ): List<RecordViewEntry> {
         val byKey = linkedMapOf<String, RecordViewEntry>()
         (first + second).forEach { entry ->
-            val key = entry.userId.trim().lowercase(Locale.ENGLISH)
-                .ifBlank { entry.userName.trim().lowercase(Locale.ENGLISH) }
+            val matchedAcc = resolveCanonicalUserAccount(entry.userId, entry.userName)
+            val canonicalId = matchedAcc?.id?.takeIf { it.isNotBlank() }
+                ?: matchedAcc?.uid?.takeIf { it.isNotBlank() }
+                ?: entry.userId.trim()
+            val canonicalName = entry.userName.trim().ifBlank { matchedAcc?.name.orEmpty().trim() }
+            val canonicalRole = entry.userRole.trim().ifBlank { matchedAcc?.role?.displayName.orEmpty() }
+            val key = canonicalId.lowercase(Locale.ENGLISH)
+                .ifBlank { canonicalName.lowercase(Locale.ENGLISH) }
             if (key.isBlank()) return@forEach
+
+            val normalizedEntry = entry.copy(
+                userId = canonicalId.ifBlank { entry.userId },
+                userName = canonicalName.ifBlank { entry.userName },
+                userRole = canonicalRole
+            )
             val existing = byKey[key]
-            if (existing == null || entry.viewedAt >= existing.viewedAt) {
-                byKey[key] = entry.copy(
-                    userRole = entry.userRole.ifBlank { existing?.userRole.orEmpty() },
-                    userName = entry.userName.ifBlank { existing?.userName.orEmpty() }
+            if (existing == null || normalizedEntry.viewedAt >= existing.viewedAt) {
+                byKey[key] = normalizedEntry.copy(
+                    userRole = normalizedEntry.userRole.ifBlank { existing?.userRole.orEmpty() },
+                    userName = normalizedEntry.userName.ifBlank { existing?.userName.orEmpty() }
+                )
+            } else {
+                byKey[key] = existing.copy(
+                    userRole = existing.userRole.ifBlank { normalizedEntry.userRole },
+                    userName = existing.userName.ifBlank { normalizedEntry.userName }
                 )
             }
         }
         return byKey.values.sortedByDescending { it.viewedAt }
+    }
+
+    private fun synthesizeCreatorViewEntry(normType: String, recordId: String): RecordViewEntry? {
+        return when (normType) {
+            "delivery" -> {
+                val del = _deliveries.value.find { it.id == recordId } ?: return null
+                val rawUid = del.createdByUid.trim()
+                val rawName = del.createdBy.trim().ifBlank { del.staffName.trim() }
+                if (rawUid.isBlank() && rawName.isBlank()) return null
+                val acc = resolveCanonicalUserAccount(rawUid, rawName)
+                RecordViewEntry(
+                    userId = acc?.id?.takeIf { it.isNotBlank() } ?: rawUid.ifBlank { rawName },
+                    userName = rawName.ifBlank { acc?.name.orEmpty() },
+                    userRole = acc?.role?.displayName.orEmpty(),
+                    viewedAt = del.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+                )
+            }
+            "expense" -> {
+                val exp = _expenses.value.find { it.id == recordId } ?: return null
+                val rawUid = exp.createdByUid.trim()
+                val rawName = exp.enteredBy.trim()
+                if (rawUid.isBlank() && rawName.isBlank()) return null
+                val acc = resolveCanonicalUserAccount(rawUid, rawName)
+                RecordViewEntry(
+                    userId = acc?.id?.takeIf { it.isNotBlank() } ?: rawUid.ifBlank { rawName },
+                    userName = rawName.ifBlank { acc?.name.orEmpty() },
+                    userRole = exp.enteredByRole.displayName.ifBlank { acc?.role?.displayName.orEmpty() },
+                    viewedAt = exp.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+                )
+            }
+            "payment" -> {
+                val pay = _payments.value.find { it.id == recordId } ?: return null
+                val rawUid = pay.createdByUid.trim()
+                val rawName = pay.receivedBy.trim()
+                if (rawUid.isBlank() && rawName.isBlank()) return null
+                val acc = resolveCanonicalUserAccount(rawUid, rawName)
+                RecordViewEntry(
+                    userId = acc?.id?.takeIf { it.isNotBlank() } ?: rawUid.ifBlank { rawName },
+                    userName = rawName.ifBlank { acc?.name.orEmpty() },
+                    userRole = pay.receivedByRole.displayName.ifBlank { acc?.role?.displayName.orEmpty() },
+                    viewedAt = pay.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+                )
+            }
+            else -> null
+        }
     }
 
     fun getMergedViewersForTransaction(
@@ -3373,7 +3602,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     viewedAt = it.viewedAt
                 )
             }
-        return mergeViewEntries(legacyViewedBy, fromReceipts)
+        val creatorEntry = synthesizeCreatorViewEntry(normType, recordId)
+        val combinedLegacy = if (creatorEntry != null) listOf(creatorEntry) + legacyViewedBy else legacyViewedBy
+        return mergeViewEntries(combinedLegacy, fromReceipts)
     }
 
     /**
@@ -3388,15 +3619,34 @@ class WaterPlantRepository private constructor(private val context: Context) {
         paymentMethod: PaymentMethod = PaymentMethod.CASH,
         payee: String = "",
         notes: String = "",
-        date: String? = null
-    ): Expense {
+        date: String? = null,
+        allowDuplicate: Boolean = false
+    ): Expense = synchronized(mutationLock) {
         if (!hasPermission(AppModule.EXPENSES, PermissionAction.ADD)) throw IllegalStateException("Account cannot record expenses")
         val todayStr = date ?: SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        val nowMillis = System.currentTimeMillis()
+        if (!allowDuplicate && amount > 0.0) {
+            val recentDuplicate = _expenses.value.firstOrNull { existing ->
+                existing.date == todayStr &&
+                    existing.expenseType == ExpenseType.OPEX &&
+                    existing.categoryId == categoryId &&
+                    existing.paymentMethod == paymentMethod &&
+                    kotlin.math.abs(existing.amount - amount) < 0.01 &&
+                    existing.description.trim().equals(description.trim(), ignoreCase = true) &&
+                    existing.payee.trim().equals(payee.trim(), ignoreCase = true) &&
+                    existing.notes.trim() == notes.trim() &&
+                    (nowMillis - existing.createdAt) in 0L..30_000L
+            }
+            if (recentDuplicate != null) {
+                Log.w("WaterPlantRepo", "Blocked rapid duplicate daily plant expense (existing=${recentDuplicate.voucherNumber})")
+                return@synchronized recentDuplicate
+            }
+        }
         val voucherNumber = "EXP-${_expenses.value.size + 201}"
         val id = nextRecordId("exp")
         val isAdmin = hasPermission(AppModule.EXPENSES, PermissionAction.APPROVE)
 
-        return withSyncAction("Expense $voucherNumber • $categoryName") {
+        withSyncAction("Expense $voucherNumber • $categoryName") {
         val expense = Expense(
             id = id,
             voucherNumber = voucherNumber,
@@ -3413,10 +3663,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
             isAcknowledged = isAdmin,
             acknowledgedBy = if (isAdmin) _currentUser.value.name else "",
             isApprovedByOwner = isAdmin,
-            notes = notes
+            createdByUid = _currentUser.value.id.ifBlank { _currentUser.value.uid },
+            notes = notes,
+            viewedBy = listOfNotNull(buildCurrentUserViewEntry())
         )
 
         _expenses.value = listOf(expense) + _expenses.value
+        markRecordSeen("expense", id)
         storage.saveExpenses(_expenses.value)
         syncDocument("expenses", id, expense)
 
@@ -4130,15 +4383,102 @@ class WaterPlantRepository private constructor(private val context: Context) {
         linkedInventoryUnitCost: Double = 0.0,
         linkedInventoryTransactionId: String = "",
         isInventoryExpense: Boolean = false,
-        inventoryItems: List<ExpenseInventoryLineItem> = emptyList()
+        inventoryItems: List<ExpenseInventoryLineItem> = emptyList(),
+        allowDuplicate: Boolean = false
     ): String {
-        if (!hasPermission(AppModule.EXPENSES, PermissionAction.ADD)) return ""
+        return addExpenseGuarded(
+            categoryId = categoryId,
+            categoryName = categoryName,
+            description = description,
+            amount = amount,
+            method = method,
+            payee = payee,
+            notes = notes,
+            type = type,
+            expenseDate = expenseDate,
+            paymentSource = paymentSource,
+            invoiceNumber = invoiceNumber,
+            staffMemberId = staffMemberId,
+            staffMemberName = staffMemberName,
+            linkedInventoryType = linkedInventoryType,
+            linkedInventoryItemId = linkedInventoryItemId,
+            linkedInventoryItemName = linkedInventoryItemName,
+            linkedInventoryQty = linkedInventoryQty,
+            linkedInventoryUnitCost = linkedInventoryUnitCost,
+            linkedInventoryTransactionId = linkedInventoryTransactionId,
+            isInventoryExpense = isInventoryExpense,
+            inventoryItems = inventoryItems,
+            allowDuplicate = allowDuplicate
+        ).first
+    }
+
+    /**
+     * Thread-safe duplicate-guarded expense recorder.
+     * Prevents lag/hang multi-tap duplicate expenses by blocking identical expenses
+     * within a 30-second window. Returns Pair(voucherOrEmpty, wasDuplicateBlocked).
+     */
+    fun addExpenseGuarded(
+        categoryId: String,
+        categoryName: String,
+        description: String,
+        amount: Double,
+        method: PaymentMethod,
+        payee: String,
+        notes: String,
+        type: ExpenseType = ExpenseType.OPEX,
+        expenseDate: String? = null,
+        paymentSource: PaymentSource = PaymentSource.PAY_FROM_SALE,
+        invoiceNumber: String = "",
+        staffMemberId: String = "",
+        staffMemberName: String = "",
+        linkedInventoryType: String = "",
+        linkedInventoryItemId: String = "",
+        linkedInventoryItemName: String = "",
+        linkedInventoryQty: Double = 0.0,
+        linkedInventoryUnitCost: Double = 0.0,
+        linkedInventoryTransactionId: String = "",
+        isInventoryExpense: Boolean = false,
+        inventoryItems: List<ExpenseInventoryLineItem> = emptyList(),
+        allowDuplicate: Boolean = false
+    ): Pair<String, Boolean> = synchronized(mutationLock) {
+        if (!hasPermission(AppModule.EXPENSES, PermissionAction.ADD)) return@synchronized Pair("", false)
         val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
         val effectiveDate = if (!expenseDate.isNullOrBlank()) expenseDate else todayStr
+        val nowMillis = System.currentTimeMillis()
+        val cleanDesc = description.trim()
+        val cleanPayee = payee.trim()
+        val cleanNotes = notes.trim()
+        val cleanInv = invoiceNumber.trim()
+        val cleanStaffId = staffMemberId.trim()
+
+        if (!allowDuplicate && amount > 0.0) {
+            val recentDuplicate = _expenses.value.firstOrNull { existing ->
+                existing.date == effectiveDate &&
+                    existing.expenseType == type &&
+                    existing.categoryId == categoryId &&
+                    existing.paymentMethod == method &&
+                    existing.paymentSource == paymentSource &&
+                    kotlin.math.abs(existing.amount - amount) < 0.01 &&
+                    existing.description.trim().equals(cleanDesc, ignoreCase = true) &&
+                    existing.payee.trim().equals(cleanPayee, ignoreCase = true) &&
+                    existing.notes.trim() == cleanNotes &&
+                    existing.invoiceNumber.trim() == cleanInv &&
+                    existing.staffMemberId.trim() == cleanStaffId &&
+                    (nowMillis - existing.createdAt) in 0L..30_000L
+            }
+            if (recentDuplicate != null) {
+                Log.w(
+                    "WaterPlantRepo",
+                    "Blocked rapid duplicate expense cat=$categoryName amount=$amount (existing=${recentDuplicate.voucherNumber})"
+                )
+                return@synchronized Pair(recentDuplicate.voucherNumber, true)
+            }
+        }
+
         val voucher = "EXP-${_expenses.value.size + 201}"
         val expId = nextRecordId("exp")
 
-        return withSyncAction("Expense $voucher • $categoryName") {
+        withSyncAction("Expense $voucher • $categoryName") {
             val isAdmin = hasPermission(AppModule.EXPENSES, PermissionAction.APPROVE)
             val resolvedIsInv = isInventoryExpense || inventoryItems.isNotEmpty() || linkedInventoryType.isNotBlank()
             val expense = Expense(
@@ -4168,19 +4508,20 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 linkedInventoryQty = linkedInventoryQty,
                 linkedInventoryUnitCost = linkedInventoryUnitCost,
                 linkedInventoryTransactionId = linkedInventoryTransactionId,
-                invoiceNumber = invoiceNumber.trim(),
-                staffMemberId = staffMemberId.trim(),
-                staffMemberName = staffMemberName.trim()
+                invoiceNumber = cleanInv,
+                staffMemberId = cleanStaffId,
+                staffMemberName = staffMemberName.trim(),
+                viewedBy = listOfNotNull(buildCurrentUserViewEntry(nowMillis))
             )
-            markRecordSeen("expense", expId)
             _expenses.value = listOf(expense) + _expenses.value
+            markRecordSeen("expense", expId)
             storage.saveExpenses(_expenses.value)
             syncDocument("expenses", expId, expense)
             appendAuditLog(AuditActionType.CREATE, AppModule.EXPENSES, expId, "$voucher • $categoryName", updatedValue = "Rs. ${amount.toInt()} (${type.name})")
 
             val roleNotice = if (isAdmin) "Verified" else "Pending Admin Acknowledgment"
             addNotification("Expense Added", "Rs. ${amount.toInt()} for $categoryName ($payee) [$roleNotice]", NotificationSeverity.INFO)
-            voucher
+            Pair(voucher, false)
         }
     }
 
@@ -4468,6 +4809,27 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
         val effectiveDate = expenseDate.ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()) }
         val cleanSupplier = supplierName.trim().ifBlank { "Supplier" }
+        val nowMillis = System.currentTimeMillis()
+        val incomingItemSig = validItems.map {
+            "${it.itemType.uppercase()}|${it.itemId}|${kotlin.math.round(it.quantity * 100)}|${kotlin.math.round(it.unitRate * 100)}"
+        }
+        val recentDupInv = _expenses.value.firstOrNull { existing ->
+            existing.isInventoryExpense &&
+                existing.date == effectiveDate &&
+                existing.expenseType == expenseType &&
+                existing.paymentMethod == paymentMethod &&
+                existing.paymentSource == paymentSource &&
+                existing.payee.trim().equals(cleanSupplier, ignoreCase = true) &&
+                existing.invoiceNumber.trim() == invoiceNo.trim() &&
+                existing.notes.trim() == notes.trim() &&
+                (nowMillis - existing.createdAt) in 0L..30_000L &&
+                existing.inventoryItems.map {
+                    "${it.itemType.uppercase()}|${it.itemId}|${kotlin.math.round(it.quantity * 100)}|${kotlin.math.round(it.unitRate * 100)}"
+                } == incomingItemSig
+        }
+        if (recentDupInv != null) {
+            return@synchronized Pair(false, "Duplicate expense blocked — ${recentDupInv.voucherNumber} was already recorded just now.")
+        }
 
         withSyncAction("Inventory Expense (${validItems.size} items)") {
             val resolvedLines = applyInventoryLineItemsLocked(
@@ -4548,6 +4910,24 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val totalCost = quantity * unitCost
         val stockPayMode = if (paymentMethod.isCash) StockPaymentMode.CASH else StockPaymentMode.ONLINE_TRANSFER
         val finalDesc = description.ifBlank { "Purchased ${if (quantity % 1.0 == 0.0) quantity.toInt().toString() else String.format(Locale.US, "%.2f", quantity)} ${mat.uom} ${mat.name}" }
+        val nowMillis = System.currentTimeMillis()
+        val recentDupMat = _expenses.value.firstOrNull { existing ->
+            existing.date == effectiveDate &&
+                existing.expenseType == expenseType &&
+                existing.paymentMethod == paymentMethod &&
+                existing.paymentSource == paymentSource &&
+                existing.linkedInventoryType == "MATERIAL" &&
+                existing.linkedInventoryItemId == materialId &&
+                kotlin.math.abs(existing.linkedInventoryQty - quantity) < 0.001 &&
+                kotlin.math.abs(existing.amount - totalCost) < 0.01 &&
+                existing.payee.trim().equals(cleanSupplier, ignoreCase = true) &&
+                existing.invoiceNumber.trim() == invoiceNo.trim() &&
+                existing.notes.trim() == notes.trim() &&
+                (nowMillis - existing.createdAt) in 0L..30_000L
+        }
+        if (recentDupMat != null) {
+            return@synchronized Pair(false, "Duplicate expense blocked — ${recentDupMat.voucherNumber} was already recorded just now.")
+        }
 
         withSyncAction("Expense + Material Stock • ${mat.name}") {
             val newStock = mat.currentStock + quantity
@@ -4641,6 +5021,24 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val totalCost = quantity * unitCost
         val stockPayMode = if (paymentMethod.isCash) StockPaymentMode.CASH else StockPaymentMode.ONLINE_TRANSFER
         val finalDesc = description.ifBlank { "Purchased $quantity ${size.name} from $cleanSupplier" }
+        val nowMillis = System.currentTimeMillis()
+        val recentDupBottle = _expenses.value.firstOrNull { existing ->
+            existing.date == effectiveDate &&
+                existing.expenseType == expenseType &&
+                existing.paymentMethod == paymentMethod &&
+                existing.paymentSource == paymentSource &&
+                existing.linkedInventoryType == "BOTTLE" &&
+                existing.linkedInventoryItemId == bottleSizeId &&
+                kotlin.math.abs(existing.linkedInventoryQty - quantity.toDouble()) < 0.001 &&
+                kotlin.math.abs(existing.amount - totalCost) < 0.01 &&
+                existing.payee.trim().equals(cleanSupplier, ignoreCase = true) &&
+                existing.invoiceNumber.trim() == invoiceNo.trim() &&
+                existing.notes.trim() == notes.trim() &&
+                (nowMillis - existing.createdAt) in 0L..30_000L
+        }
+        if (recentDupBottle != null) {
+            return@synchronized Pair(false, "Duplicate expense blocked — ${recentDupBottle.voucherNumber} was already recorded just now.")
+        }
 
         withSyncAction("Expense + Bottle Stock • ${size.name} (+$quantity)") {
             val updatedSize = size.copy(
@@ -9143,8 +9541,15 @@ class WaterPlantRepository private constructor(private val context: Context) {
                                     TransactionNotificationHelper.markAlreadyNotified(context.applicationContext, "payment", pay.id, pay.createdAt)
                                 }
                             }
-                            _payments.value = list
-                            storage.savePayments(list)
+                            val localPayById = _payments.value.associateBy { it.id }
+                            val mergedPays = list.map { pay ->
+                                val prev = localPayById[pay.id]
+                                if (prev != null && prev.viewedBy.isNotEmpty()) {
+                                    pay.copy(viewedBy = mergeViewEntries(prev.viewedBy, pay.viewedBy))
+                                } else pay
+                            }
+                            _payments.value = mergedPays
+                            storage.savePayments(mergedPays)
                         },
                         markConnectedOnSuccess = true
                     )
@@ -9213,7 +9618,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
                 // Multi-user Transaction Seen Receipts (race-free per-user docs)
                 if (hasPermission(AppModule.DELIVERIES, PermissionAction.VIEW) ||
-                    hasPermission(AppModule.EXPENSES, PermissionAction.VIEW)
+                    hasPermission(AppModule.EXPENSES, PermissionAction.VIEW) ||
+                    hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.VIEW)
                 ) {
                     attachCollectionListener(
                         db = db,

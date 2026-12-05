@@ -388,7 +388,9 @@ fun InventoryScreen(
                     paymentMethod = method
                 ) { ok, msg ->
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    if (ok) showUnifiedAddStockDialog = false
+                    if (ok || msg.contains("Duplicate", ignoreCase = true)) {
+                        showUnifiedAddStockDialog = false
+                    }
                 }
             }
         )

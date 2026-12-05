@@ -459,4 +459,351 @@ class EndToEndAppAuditTest {
             parsed.expenses.any { it.description == "Backup test expense" }
         )
     }
+
+    @Test
+    fun testRapidMultiTapDuplicatePaymentBlocked12Times() {
+        val testDate = "2026-12-05"
+        val shahidId = repository.addCustomer(
+            Customer(
+                name = "Shahid",
+                phone = "03001112233",
+                area = "Old City",
+                currentBalance = 1400.0
+            )
+        )
+        val beforePaymentsCount = repository.payments.value.size
+        val beforeSummary = repository.getDailyCashSummary(testDate)
+
+        // Simulate mobile hang where user taps Receive 12 times rapidly for Rs. 400
+        val firstPayment = viewModel.recordPayment(
+            customerId = shahidId,
+            amount = 400.0,
+            method = PaymentMethod.CASH,
+            allocations = null,
+            notes = "Pending recovery",
+            paymentDate = testDate
+        )
+        repeat(11) {
+            val dup = viewModel.recordPayment(
+                customerId = shahidId,
+                amount = 400.0,
+                method = PaymentMethod.CASH,
+                allocations = null,
+                notes = "Pending recovery",
+                paymentDate = testDate
+            )
+            assertEquals("Duplicate tap must return original payment receipt", firstPayment.id, dup.id)
+        }
+
+        // Only ONE payment must exist, balance reduced ONCE by Rs. 400 (1400 -> 1000), cash collection +400 ONCE
+        assertEquals(beforePaymentsCount + 1, repository.payments.value.size)
+        val shahidAfter = repository.getCustomerById(shahidId)!!
+        assertEquals(1000.0, shahidAfter.currentBalance, 0.01)
+        val afterSummary = repository.getDailyCashSummary(testDate)
+        assertEquals(beforeSummary.customerCashCollected + 400.0, afterSummary.customerCashCollected, 0.01)
+        assertTrue(
+            "ViewModel must show duplicate-blocked feedback message",
+            viewModel.userFeedbackMessage.value.orEmpty().contains("Duplicate payment blocked", ignoreCase = true)
+        )
+
+        // Legitimate different amount payment for the same customer must still succeed immediately
+        val secondLegit = viewModel.recordPayment(
+            customerId = shahidId,
+            amount = 250.0,
+            method = PaymentMethod.CASH,
+            allocations = null,
+            notes = "Second installment",
+            paymentDate = testDate
+        )
+        assertNotEquals(firstPayment.id, secondLegit.id)
+        assertEquals(beforePaymentsCount + 2, repository.payments.value.size)
+        assertEquals(750.0, repository.getCustomerById(shahidId)!!.currentBalance, 0.01)
+    }
+
+    @Test
+    fun testTransactionViewedByAlwaysIncludesCreatorAndMergesMultipleUsers() {
+        repository.switchUserRole(UserRole.ADMIN)
+        val adminName = repository.currentUser.value.name
+        val custId = repository.addCustomer(Customer(name = "Viewer Check Client", phone = "03009998877", area = "DHA", currentBalance = 1000.0))
+
+        // 1. Admin creates Delivery, Expense, and Payment
+        val delNum = repository.recordDelivery(
+            customerId = custId,
+            items = listOf(DeliveryItem("size_19l", "19L", quantity = 2, emptyCollected = 2, unitPrice = 120.0, lineTotal = 240.0)),
+            assignedStaffName = adminName,
+            notes = "View test del"
+        )
+        val del = repository.deliveries.value.first { it.deliveryNumber == delNum }
+        val expVoucher = repository.addExpense(
+            categoryId = "cat_fuel",
+            categoryName = "Fuel",
+            description = "View test exp",
+            amount = 300.0,
+            method = PaymentMethod.CASH,
+            payee = "Pump",
+            notes = ""
+        )
+        val exp = repository.expenses.value.first { it.voucherNumber == expVoucher }
+        val pay = repository.recordPayment(
+            customerId = custId,
+            amount = 200.0,
+            method = PaymentMethod.CASH,
+            notes = "View test pay"
+        )
+
+        // Creator MUST already be in merged viewers for all 3 types — even if legacyViewedBy is empty!
+        val delViewersAfterCreate = repository.getMergedViewersForTransaction("delivery", del.id, emptyList())
+        val expViewersAfterCreate = repository.getMergedViewersForTransaction("expense", exp.id, emptyList())
+        val payViewersAfterCreate = repository.getMergedViewersForTransaction("payment", pay.id, emptyList())
+        assertTrue("Creator must appear in Delivery viewers", delViewersAfterCreate.any { it.userName.equals(adminName, ignoreCase = true) })
+        assertTrue("Creator must appear in Expense viewers", expViewersAfterCreate.any { it.userName.equals(adminName, ignoreCase = true) })
+        assertTrue("Creator must appear in Payment viewers", payViewersAfterCreate.any { it.userName.equals(adminName, ignoreCase = true) })
+
+        // 2. Simulate a second distinct user (Supervisor on another device) viewing all 3 transactions
+        val supervisorReceiptDel = TransactionViewReceipt(
+            id = "delivery_${del.id}__user_incharge_02",
+            recordType = "delivery",
+            recordId = del.id,
+            userId = "user_incharge_02",
+            userName = "Rashid Minhas",
+            userRole = UserRole.INCHARGE.displayName,
+            viewedAt = System.currentTimeMillis() + 5_000L
+        )
+        val supervisorReceiptExp = TransactionViewReceipt(
+            id = "expense_${exp.id}__user_incharge_02",
+            recordType = "expense",
+            recordId = exp.id,
+            userId = "user_incharge_02",
+            userName = "Rashid Minhas",
+            userRole = UserRole.INCHARGE.displayName,
+            viewedAt = System.currentTimeMillis() + 5_000L
+        )
+        val supervisorReceiptPay = TransactionViewReceipt(
+            id = "payment_${pay.id}__user_incharge_02",
+            recordType = "payment",
+            recordId = pay.id,
+            userId = "user_incharge_02",
+            userName = "Rashid Minhas",
+            userRole = UserRole.INCHARGE.displayName,
+            viewedAt = System.currentTimeMillis() + 5_000L
+        )
+        val allReceipts = repository.transactionViews.value + listOf(
+            supervisorReceiptDel,
+            supervisorReceiptExp,
+            supervisorReceiptPay
+        )
+
+        // Merged viewers for each transaction must now include BOTH creator (Admin) AND second user, with no duplicates
+        val delViewersBoth = repository.getMergedViewersForTransaction("delivery", del.id, del.viewedBy, allReceipts)
+        val expViewersBoth = repository.getMergedViewersForTransaction("expense", exp.id, exp.viewedBy, allReceipts)
+        val payViewersBoth = repository.getMergedViewersForTransaction("payment", pay.id, pay.viewedBy, allReceipts)
+
+        assertEquals("Delivery should have 2 distinct viewers (creator + supervisor)", 2, delViewersBoth.size)
+        assertEquals("Expense should have 2 distinct viewers (creator + supervisor)", 2, expViewersBoth.size)
+        assertEquals("Payment should have 2 distinct viewers (creator + supervisor)", 2, payViewersBoth.size)
+        assertTrue(delViewersBoth.any { it.userName == "Rashid Minhas" })
+        assertTrue(expViewersBoth.any { it.userName == "Rashid Minhas" })
+        assertTrue(payViewersBoth.any { it.userName == "Rashid Minhas" })
+    }
+
+    @Test
+    fun testCashClosingSummaryCombinesOpexAndCapexInLiveDrawerFormula() {
+        val day = "2026-12-06"
+        repository.clearPastCashClosings(beforeDate = null)
+        val custId = repository.addCustomer(Customer(name = "Combined Expense Client", phone = "03005556677", area = "Clifton", currentBalance = 2000.0))
+
+        repository.recordPayment(custId, 1500.0, PaymentMethod.CASH, notes = "Cash collected", paymentDate = day)
+        repository.addExpense("cat_fuel", "Fuel", "Van fuel", 300.0, PaymentMethod.CASH, "Pump", "", ExpenseType.OPEX, day, PaymentSource.PAY_FROM_SALE)
+        repository.addExpense("cat_asset", "Machinery", "Filter housing", 200.0, PaymentMethod.CASH, "Vendor", "", ExpenseType.CAPEX, day, PaymentSource.PAY_FROM_SALE)
+
+        val summary = repository.getDailyCashSummary(day)
+        assertEquals(1500.0, summary.customerCashCollected, 0.01)
+        assertEquals(500.0, summary.liveAllCashExpenses, 0.01)
+        assertEquals(summary.openingCash + 1500.0 - 500.0, summary.liveCashInHand, 0.01)
+    }
+
+    @Test
+    fun testRapidMultiTapDuplicateDeliveryBlocked() {
+        val testDate = "2026-12-07"
+        val custId = repository.addCustomer(
+            Customer(
+                name = "Bilal Delivery Guard",
+                phone = "03004445566",
+                area = "Gulberg",
+                currentBalance = 0.0
+            )
+        )
+        val beforeDelCount = repository.deliveries.value.size
+        val beforeInvCount = repository.invoices.value.size
+        val beforePayCount = repository.payments.value.size
+        val items = listOf(
+            DeliveryItem(
+                bottleSizeId = "size_19l",
+                bottleName = "19L",
+                quantity = 3,
+                emptyCollected = 3,
+                unitPrice = 100.0,
+                lineTotal = 300.0
+            )
+        )
+
+        // Simulate mobile hang: user taps Submit Delivery 10 times rapidly with identical inputs
+        val firstDelNum = viewModel.recordDelivery(
+            customerId = custId,
+            items = items,
+            assignedStaffName = "Supervisor",
+            notes = "Gate delivery",
+            deliveryCharges = 0.0,
+            immediatePaymentAmount = 100.0,
+            paymentMethod = PaymentMethod.CASH,
+            deliveryDate = testDate,
+            discount = 0.0
+        )
+        repeat(9) {
+            val dupNum = viewModel.recordDelivery(
+                customerId = custId,
+                items = items,
+                assignedStaffName = "Supervisor",
+                notes = "Gate delivery",
+                deliveryCharges = 0.0,
+                immediatePaymentAmount = 100.0,
+                paymentMethod = PaymentMethod.CASH,
+                deliveryDate = testDate,
+                discount = 0.0
+            )
+            assertEquals("Duplicate delivery tap must return original delivery number", firstDelNum, dupNum)
+        }
+
+        // Only 1 delivery, 1 invoice, 1 spot payment; customer balance charged ONCE (300 - 100 = 200)
+        assertEquals(beforeDelCount + 1, repository.deliveries.value.size)
+        assertEquals(beforeInvCount + 1, repository.invoices.value.size)
+        assertEquals(beforePayCount + 1, repository.payments.value.size)
+        assertEquals(200.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+        assertTrue(
+            "ViewModel must surface duplicate delivery blocked feedback",
+            viewModel.userFeedbackMessage.value.orEmpty().contains("Duplicate delivery blocked", ignoreCase = true)
+        )
+
+        // Legitimate different delivery (e.g., different quantity or note) must succeed immediately
+        val secondDelNum = viewModel.recordDelivery(
+            customerId = custId,
+            items = listOf(
+                DeliveryItem(
+                    bottleSizeId = "size_19l",
+                    bottleName = "19L",
+                    quantity = 2,
+                    emptyCollected = 2,
+                    unitPrice = 100.0,
+                    lineTotal = 200.0
+                )
+            ),
+            assignedStaffName = "Supervisor",
+            notes = "Second order",
+            deliveryDate = testDate
+        )
+        assertNotEquals(firstDelNum, secondDelNum)
+        assertEquals(beforeDelCount + 2, repository.deliveries.value.size)
+        assertEquals(400.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+    }
+
+    @Test
+    fun testRapidMultiTapDuplicateExpensesBlocked() {
+        val testDate = "2026-12-07"
+        val beforeExpCount = repository.expenses.value.size
+
+        // 1. Non-Inventory Expense tapped 10 times rapidly
+        val firstVoucher = viewModel.addExpense(
+            categoryId = "cat_fuel",
+            categoryName = "Fuel",
+            description = "Suzuki petrol refill",
+            amount = 1500.0,
+            method = PaymentMethod.CASH,
+            payee = "PSO Pump",
+            notes = "Morning shift",
+            type = ExpenseType.OPEX,
+            expenseDate = testDate,
+            paymentSource = PaymentSource.PAY_FROM_SALE
+        )
+        repeat(9) {
+            val dupVoucher = viewModel.addExpense(
+                categoryId = "cat_fuel",
+                categoryName = "Fuel",
+                description = "Suzuki petrol refill",
+                amount = 1500.0,
+                method = PaymentMethod.CASH,
+                payee = "PSO Pump",
+                notes = "Morning shift",
+                type = ExpenseType.OPEX,
+                expenseDate = testDate,
+                paymentSource = PaymentSource.PAY_FROM_SALE
+            )
+            assertEquals("Duplicate expense tap must return original voucher", firstVoucher, dupVoucher)
+        }
+        assertEquals(beforeExpCount + 1, repository.expenses.value.size)
+        assertTrue(
+            "ViewModel must surface duplicate expense blocked feedback",
+            viewModel.userFeedbackMessage.value.orEmpty().contains("Duplicate expense blocked", ignoreCase = true)
+        )
+
+        // Legitimate expense with different amount succeeds immediately
+        val secondVoucher = viewModel.addExpense(
+            categoryId = "cat_fuel",
+            categoryName = "Fuel",
+            description = "Suzuki petrol refill",
+            amount = 900.0,
+            method = PaymentMethod.CASH,
+            payee = "PSO Pump",
+            notes = "Evening shift",
+            type = ExpenseType.OPEX,
+            expenseDate = testDate,
+            paymentSource = PaymentSource.PAY_FROM_SALE
+        )
+        assertNotEquals(firstVoucher, secondVoucher)
+        assertEquals(beforeExpCount + 2, repository.expenses.value.size)
+
+        // 2. Multi-Item Inventory Expense tapped rapidly -> stock must NOT be double-added
+        val capMaterial = repository.factoryMaterials.value.first()
+        val stockBefore = capMaterial.currentStock
+        val invItem = ExpenseInventoryLineItem(
+            itemType = "MATERIAL",
+            itemId = capMaterial.id,
+            itemName = capMaterial.name,
+            categoryId = "cat_consumables",
+            categoryName = "Consumables",
+            uom = capMaterial.uom,
+            quantity = 50.0,
+            unitRate = 10.0,
+            lineTotal = 500.0
+        )
+        val firstInvRes = repository.recordMultiItemInventoryExpense(
+            items = listOf(invItem),
+            expenseType = ExpenseType.OPEX,
+            supplierName = "Star Plastics",
+            invoiceNo = "INV-99",
+            notes = "Caps refill",
+            expenseDate = testDate,
+            paymentSource = PaymentSource.PAY_FROM_SALE,
+            paymentMethod = PaymentMethod.CASH
+        )
+        assertTrue("First inventory expense must succeed", firstInvRes.first)
+
+        val dupInvRes = repository.recordMultiItemInventoryExpense(
+            items = listOf(invItem),
+            expenseType = ExpenseType.OPEX,
+            supplierName = "Star Plastics",
+            invoiceNo = "INV-99",
+            notes = "Caps refill",
+            expenseDate = testDate,
+            paymentSource = PaymentSource.PAY_FROM_SALE,
+            paymentMethod = PaymentMethod.CASH
+        )
+        assertFalse("Rapid duplicate inventory expense must be blocked", dupInvRes.first)
+        assertTrue(dupInvRes.second.contains("Duplicate expense blocked", ignoreCase = true))
+
+        val stockAfter = repository.factoryMaterials.value.first { it.id == capMaterial.id }.currentStock
+        assertEquals("Material stock must only increase ONCE (+50), never doubled", stockBefore + 50.0, stockAfter, 0.01)
+        assertEquals(beforeExpCount + 3, repository.expenses.value.size)
+    }
 }
+
+

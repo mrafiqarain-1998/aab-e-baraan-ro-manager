@@ -1867,11 +1867,31 @@ fun TransactionViewersDialog(
     val sortedViewers = remember(viewedBy) {
         viewedBy.sortedByDescending { it.viewedAt }
     }
-    val seenKeys = remember(sortedViewers) {
+    val seenKeys = remember(sortedViewers, allUsers) {
         buildSet {
             sortedViewers.forEach { v ->
-                if (v.userId.isNotBlank()) add(v.userId.trim().lowercase())
-                if (v.userName.isNotBlank()) add(v.userName.trim().lowercase())
+                val vId = v.userId.trim().lowercase()
+                val vName = v.userName.trim().lowercase()
+                if (vId.isNotBlank()) add(vId)
+                if (vName.isNotBlank()) add(vName)
+                val matched = allUsers.find { acc ->
+                    (vId.isNotBlank() && (
+                        acc.id.trim().equals(vId, ignoreCase = true) ||
+                            acc.uid.trim().equals(vId, ignoreCase = true) ||
+                            acc.username.trim().equals(vId, ignoreCase = true) ||
+                            acc.googleEmail.trim().equals(vId, ignoreCase = true)
+                        )) ||
+                        (vName.isNotBlank() && (
+                            acc.name.trim().equals(vName, ignoreCase = true) ||
+                                acc.username.trim().equals(vName, ignoreCase = true)
+                            ))
+                }
+                if (matched != null) {
+                    listOf(matched.id, matched.uid, matched.username, matched.name, matched.googleEmail)
+                        .map { it.trim().lowercase() }
+                        .filter { it.isNotBlank() }
+                        .forEach { add(it) }
+                }
             }
         }
     }
@@ -1888,7 +1908,7 @@ fun TransactionViewersDialog(
                     return@filter false
                 }
             }
-            val candidateKeys = listOf(acc.id, acc.uid, acc.username, acc.name)
+            val candidateKeys = listOf(acc.id, acc.uid, acc.username, acc.name, acc.googleEmail)
                 .map { it.trim().lowercase() }
                 .filter { it.isNotBlank() }
             candidateKeys.none { it in seenKeys }

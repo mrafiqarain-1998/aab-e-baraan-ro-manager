@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.*
+import com.example.ui.components.AdminSeenEyeBadge
 import com.example.ui.components.AiAlertDetailDialog
 import com.example.ui.components.CompactFormTextField
 import com.example.ui.components.EditMetadataBadge
@@ -37,6 +38,7 @@ import com.example.ui.components.NewItemBadge
 import com.example.ui.components.PdfPreviewDialog
 import com.example.ui.components.PdfPreviewRequest
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.TransactionViewersDialog
 import com.example.ui.components.aiAuditCardBorder
 import com.example.ui.components.aiAuditCardContainerColor
 import com.example.ui.components.formatDateAndExactTime
@@ -47,6 +49,7 @@ import com.example.viewmodel.WaterPlantViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,11 +63,26 @@ fun ReceivePaymentScreen(
     val currentUser by viewModel.currentUser.collectAsState()
     val seenRecordKeys by viewModel.seenRecordKeys.collectAsState()
     val allPayments by viewModel.payments.collectAsState()
+    val transactionViews by viewModel.transactionViews.collectAsState()
+    val userAccounts by viewModel.userAccounts.collectAsState()
     val aiSettings by viewModel.aiSettings.collectAsState()
     val allAiAlerts by viewModel.allAiAlerts.collectAsState()
     val gestureSettings by viewModel.gestureSettings.collectAsState()
     val isAdmin = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.APPROVE) ||
         viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)
+    val isAdminUser = currentUser.role == UserRole.ADMIN || currentUser.isSuperAdmin
+    val eligiblePaymentViewersCount = remember(userAccounts) {
+        userAccounts.count { acc ->
+            if (!acc.active) return@count false
+            if (acc.isSuperAdmin || acc.role == UserRole.ADMIN) return@count true
+            val effectivePerms = if (!acc.hasExplicitPermissions && acc.permissions.isEmpty()) {
+                PermissionDefaults.defaultPermissionsForRole(acc.role)
+            } else {
+                acc.permissions
+            }
+            PermissionAction.VIEW.name in effectivePerms[AppModule.PAYMENTS_BALANCES.name].orEmpty()
+        }
+    }
 
     // Start with null if no customer was passed so user can select from pending dues list
     var selectedCustomer by remember { mutableStateOf(preSelectedCustomer) }
@@ -84,9 +102,27 @@ fun ReceivePaymentScreen(
     val canEditPayment = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.EDIT)
     val canDeletePayment = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)
 
+    // Synchronous multi-tap / device-hang submission guard (hoisted outside LazyColumn item)
+    val paymentSubmitGuard = remember { AtomicBoolean(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
+    // null = no dialog, false = Save Only, true = Save & Issue Slip
+    var pendingConfirmWithSlip by remember { mutableStateOf<Boolean?>(null) }
+
     // Dialog state for viewing/sharing a receipt slip
     var receiptToShare by remember { mutableStateOf<Payment?>(null) }
     var previewPdfRequest by remember { mutableStateOf<PdfPreviewRequest?>(null) }
+
+    LaunchedEffect(selectedCustomer?.id) {
+        paymentSubmitGuard.set(false)
+        isSubmitting = false
+        pendingConfirmWithSlip = null
+    }
+    LaunchedEffect(receiptToShare) {
+        if (receiptToShare == null && isSubmitting) {
+            paymentSubmitGuard.set(false)
+            isSubmitting = false
+        }
+    }
 
     // Map invoiceId -> allocated amount
     val allocations = remember { mutableStateMapOf<String, Double>() }
@@ -913,17 +949,13 @@ fun ReceivePaymentScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        var isSubmitting by remember { mutableStateOf(false) }
-                        // null = no dialog, false = Save Only, true = Save & Issue Slip
-                        var pendingConfirmWithSlip by remember { mutableStateOf<Boolean?>(null) }
-
                         if (pendingConfirmWithSlip != null) {
                             val withSlip = pendingConfirmWithSlip!!
                             val targetCustomer = selectedCustomer
                             val discTextEn = if (totalDiscountAmount > 0.0) " + Discount Rs. ${totalDiscountAmount.toInt()}" else ""
                             val discTextUr = if (totalDiscountAmount > 0.0) " (رعایت Rs. ${totalDiscountAmount.toInt()})" else ""
                             AlertDialog(
-                                onDismissRequest = { pendingConfirmWithSlip = null },
+                                onDismissRequest = { if (!isSubmitting) pendingConfirmWithSlip = null },
                                 containerColor = Color.White,
                                 icon = {
                                     Icon(
@@ -950,37 +982,62 @@ fun ReceivePaymentScreen(
                                 },
                                 confirmButton = {
                                     Button(
+                                        enabled = !isSubmitting,
                                         onClick = {
                                             val c = targetCustomer
+                                            if (c == null || totalSettlementAmount <= 0) {
+                                                pendingConfirmWithSlip = null
+                                                return@Button
+                                            }
+                                            // Atomic synchronous lock drops queued multi-taps on lagging/hung phones
+                                            if (!paymentSubmitGuard.compareAndSet(false, true)) return@Button
+                                            isSubmitting = true
                                             pendingConfirmWithSlip = null
-                                            if (!isSubmitting && c != null && totalSettlementAmount > 0) {
-                                                isSubmitting = true
-                                                val payment = viewModel.recordPayment(
-                                                    customerId = c.id,
-                                                    amount = totalEnteredAmount,
-                                                    method = paymentMethod,
-                                                    allocations = allocations.toMap(),
-                                                    notes = notes,
-                                                    paymentDate = paymentDate.ifBlank { todayDateStr },
-                                                    discount = totalDiscountAmount
-                                                )
-                                                if (withSlip) {
-                                                    receiptToShare = payment
-                                                    isSubmitting = false
-                                                } else {
-                                                    onPaymentCompleted()
-                                                }
+                                            val submitAmount = totalEnteredAmount
+                                            val submitDiscount = totalDiscountAmount
+                                            val submitMethod = paymentMethod
+                                            val submitAllocations = allocations.toMap()
+                                            val submitNotes = notes
+                                            val submitDate = paymentDate.ifBlank { todayDateStr }
+                                            // Immediately clear inputs so duplicate submit is impossible even on reopen
+                                            paymentAmountText = ""
+                                            discountAmountText = ""
+                                            notes = ""
+                                            allocations.clear()
+                                            selectedInvoiceIds = emptySet()
+
+                                            val payment = viewModel.recordPayment(
+                                                customerId = c.id,
+                                                amount = submitAmount,
+                                                method = submitMethod,
+                                                allocations = submitAllocations,
+                                                notes = submitNotes,
+                                                paymentDate = submitDate,
+                                                discount = submitDiscount
+                                            )
+                                            if (withSlip) {
+                                                receiptToShare = payment
+                                            } else {
+                                                onPaymentCompleted()
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen, contentColor = Color.White),
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.testTag("confirm_receive_payment_dialog_btn")
                                     ) {
-                                        Text("Yes, Confirm Pay", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                        Text(
+                                            text = if (isSubmitting) "Saving..." else "Yes, Confirm Pay",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
                                     }
                                 },
                                 dismissButton = {
-                                    TextButton(onClick = { pendingConfirmWithSlip = null }) {
+                                    TextButton(
+                                        enabled = !isSubmitting,
+                                        onClick = { pendingConfirmWithSlip = null }
+                                    ) {
                                         Text("Cancel", color = TextSecondaryDark)
                                     }
                                 }
@@ -1622,6 +1679,24 @@ fun ReceivePaymentScreen(
     if (selectedPaymentForDetail != null) {
         val livePayment = allPayments.find { it.id == selectedPaymentForDetail!!.id } ?: selectedPaymentForDetail!!
         val exactDateTimeStr = formatDateAndExactTime(livePayment.date, livePayment.createdAt)
+        LaunchedEffect(livePayment.id, currentUser.id, currentUser.uid) {
+            viewModel.recordTransactionViewed("payment", livePayment.id)
+        }
+        val mergedPaymentViewers = remember(livePayment.id, livePayment.viewedBy, transactionViews) {
+            viewModel.getMergedViewersForTransaction("payment", livePayment.id, livePayment.viewedBy, transactionViews)
+        }
+        var showPaymentViewers by remember(livePayment.id) { mutableStateOf(false) }
+
+        if (showPaymentViewers && isAdminUser) {
+            TransactionViewersDialog(
+                title = "Payment ${livePayment.receiptNumber} • ${livePayment.customerName}",
+                viewedBy = mergedPaymentViewers,
+                allUsers = userAccounts,
+                requiredModule = AppModule.PAYMENTS_BALANCES,
+                onDismiss = { showPaymentViewers = false }
+            )
+        }
+
         MobileFormDialog(
             title = "Payment ${livePayment.receiptNumber}",
             subtitle = "$exactDateTimeStr • ${livePayment.customerName}",
@@ -1683,8 +1758,17 @@ fun ReceivePaymentScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Amount Received", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SuccessGreen)
-                        Text("Rs. ${livePayment.amount.toInt()}", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = SuccessGreen)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Amount Received", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = SuccessGreen)
+                            Text("Rs. ${livePayment.amount.toInt()}", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = SuccessGreen)
+                        }
+                        if (isAdminUser) {
+                            AdminSeenEyeBadge(
+                                viewedBy = mergedPaymentViewers,
+                                totalEligibleUsers = eligiblePaymentViewersCount,
+                                onClick = { showPaymentViewers = true }
+                            )
+                        }
                     }
                     if (livePayment.discount > 0.0) {
                         Row(

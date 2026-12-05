@@ -999,5 +999,15 @@ service cloud.firestore {
                        canUpdate1(existing(), incoming(), ['SETTINGS', ['MANAGE']]);
       allow delete: if isValidId(backupId) && canDelete1(existing(), ['SETTINGS', ['MANAGE']]);
     }
+
+    match /transactionViews/{viewId} {
+      allow get, list: if isActivePlantMember(docPlantId(existing()));
+      allow create, update: if isValidId(viewId) &&
+                               incoming().recordType is string &&
+                               incoming().recordId is string &&
+                               incoming().userId is string &&
+                               isActivePlantMember(docPlantId(incoming()));
+      allow delete: if isSuperAdmin();
+    }
   }
 }

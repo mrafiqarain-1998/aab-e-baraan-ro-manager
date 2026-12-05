@@ -38,6 +38,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 private enum class AddExpenseStep {
     CHOICE,
@@ -950,10 +951,13 @@ private fun NonInventoryExpenseFormDialog(
         }
     }
 
-    // Confirmation dialog on Edit
+    // Confirmation dialog on Edit + atomic submit lock against rapid multi-taps during UI lag
     var showEditConfirm by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
+    val submitGuard = remember { AtomicBoolean(false) }
 
     fun validateAndProceed() {
+        if (isSubmitting) return
         val cat = selectedCategory
         val amt = amountText.trim().toDoubleOrNull() ?: 0.0
         val finalDesc = description.trim().ifBlank {
@@ -969,6 +973,8 @@ private fun NonInventoryExpenseFormDialog(
                 if (isEdit) {
                     showEditConfirm = true
                 } else {
+                    if (!submitGuard.compareAndSet(false, true)) return
+                    isSubmitting = true
                     val staffId = if (isSalaryCategory) selectedWorker?.id.orEmpty() else ""
                     val staffName = if (isSalaryCategory) selectedWorker?.name.orEmpty() else ""
                     val finalVendor = vendorName.trim().ifBlank { staffName }
@@ -1085,6 +1091,7 @@ private fun NonInventoryExpenseFormDialog(
             Spacer(modifier = Modifier.weight(1f))
             Button(
                 onClick = { validateAndProceed() },
+                enabled = !isSubmitting,
                 colors = waterPrimaryButtonColors(),
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
@@ -1095,7 +1102,11 @@ private fun NonInventoryExpenseFormDialog(
                 Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = if (isEdit) "Save Changes" else "Submit",
+                    text = when {
+                        isSubmitting -> "Saving..."
+                        isEdit -> "Save Changes"
+                        else -> "Submit"
+                    },
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -1543,6 +1554,9 @@ internal fun InventoryExpenseFormDialog(
         return built
     }
 
+    var isSubmitting by remember { mutableStateOf(false) }
+    val submitGuard = remember { AtomicBoolean(false) }
+
     if (showEditConfirm) {
         val builtItems = buildValidLineItems()
         if (builtItems != null) {
@@ -1684,17 +1698,20 @@ internal fun InventoryExpenseFormDialog(
             Spacer(modifier = Modifier.weight(1f))
             Button(
                 onClick = {
+                    if (isSubmitting) return@Button
                     val valid = buildValidLineItems() ?: return@Button
                     if (isEdit) {
                         showEditConfirm = true
                     } else {
+                        if (!submitGuard.compareAndSet(false, true)) return@Button
+                        isSubmitting = true
                         onSubmit(
                             valid, selectedType, vendorName.trim(), invoiceNumber.trim(),
                             notes.trim(), expenseDate, paymentSource, paymentMethod, ""
                         )
                     }
                 },
-                enabled = stockUnderflowErrors.isEmpty(),
+                enabled = stockUnderflowErrors.isEmpty() && !isSubmitting,
                 colors = waterPrimaryButtonColors(),
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
@@ -1705,7 +1722,11 @@ internal fun InventoryExpenseFormDialog(
                 Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = if (isEdit) "Save (Rs. ${grandTotal.toInt()})" else "Submit (Rs. ${grandTotal.toInt()})",
+                    text = when {
+                        isSubmitting -> "Saving..."
+                        isEdit -> "Save (Rs. ${grandTotal.toInt()})"
+                        else -> "Submit (Rs. ${grandTotal.toInt()})"
+                    },
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.5.sp,
                     maxLines = 1,

@@ -43,6 +43,7 @@ import com.example.viewmodel.WaterPlantViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class DeliverySelectableOption(
     val rateKey: String,        // variantId if packed variant, else bottleSizeId
@@ -248,6 +249,7 @@ fun NewDeliveryScreen(
     var immediatePaymentText by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
+    val deliverySubmitGuard = remember { AtomicBoolean(false) }
 
     // Refresh unit prices automatically whenever deliveryDate changes
     LaunchedEffect(selectedCustomer?.id, deliveryDate, allCustomerRates) {
@@ -1338,38 +1340,40 @@ fun NewDeliveryScreen(
 
                         Button(
                             onClick = {
-                                if (canSubmit && selectedCustomer != null) {
-                                    isSubmitting = true
-                                    val activeItems = deliveryLines
-                                        .filter { it.deliveredQty > 0 || it.emptyQty > 0 }
-                                        .map { line ->
-                                            DeliveryItem(
-                                                bottleSizeId = line.bottleSizeId,
-                                                variantId = line.variantId,
-                                                packSize = line.packSize,
-                                                bottleName = line.bottleName,
-                                                quantity = line.deliveredQty,
-                                                unitPrice = line.unitPrice,
-                                                emptyCollected = line.emptyQty,
-                                                lineTotal = line.lineTotal
-                                            )
-                                        }
-                                    if (activeItems.isNotEmpty()) {
-                                        viewModel.recordDelivery(
-                                            customerId = selectedCustomer!!.id,
-                                            items = activeItems,
-                                            assignedStaffName = currentUser.name.ifEmpty { "Supervisor" },
-                                            notes = notes,
-                                            deliveryCharges = charges,
-                                            immediatePaymentAmount = paidAmount,
-                                            paymentMethod = paymentMethod,
-                                            deliveryDate = deliveryDate,
-                                            discount = discountVal
+                                if (!canSubmit || selectedCustomer == null) return@Button
+                                // Synchronous atomic lock prevents rapid multi-taps during UI lag before recomposition
+                                if (!deliverySubmitGuard.compareAndSet(false, true)) return@Button
+                                isSubmitting = true
+                                val activeItems = deliveryLines
+                                    .filter { it.deliveredQty > 0 || it.emptyQty > 0 }
+                                    .map { line ->
+                                        DeliveryItem(
+                                            bottleSizeId = line.bottleSizeId,
+                                            variantId = line.variantId,
+                                            packSize = line.packSize,
+                                            bottleName = line.bottleName,
+                                            quantity = line.deliveredQty,
+                                            unitPrice = line.unitPrice,
+                                            emptyCollected = line.emptyQty,
+                                            lineTotal = line.lineTotal
                                         )
-                                        onDeliverySaved()
-                                    } else {
-                                        isSubmitting = false
                                     }
+                                if (activeItems.isNotEmpty()) {
+                                    viewModel.recordDelivery(
+                                        customerId = selectedCustomer!!.id,
+                                        items = activeItems,
+                                        assignedStaffName = currentUser.name.ifEmpty { "Supervisor" },
+                                        notes = notes,
+                                        deliveryCharges = charges,
+                                        immediatePaymentAmount = paidAmount,
+                                        paymentMethod = paymentMethod,
+                                        deliveryDate = deliveryDate,
+                                        discount = discountVal
+                                    )
+                                    onDeliverySaved()
+                                } else {
+                                    isSubmitting = false
+                                    deliverySubmitGuard.set(false)
                                 }
                             },
                             enabled = canSubmit,
@@ -1383,7 +1387,7 @@ fun NewDeliveryScreen(
                             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = WaterSkyButtonContent, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Submit Delivery",
+                                text = if (isSubmitting) "Saving..." else "Submit Delivery",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
