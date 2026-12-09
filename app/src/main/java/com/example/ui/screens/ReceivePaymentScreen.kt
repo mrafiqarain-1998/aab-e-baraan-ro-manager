@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -44,6 +45,7 @@ import com.example.ui.components.aiAuditCardBorder
 import com.example.ui.components.aiAuditCardContainerColor
 import com.example.ui.components.formatDateAndExactTime
 import com.example.ui.theme.*
+import com.example.util.AppHaptics
 import com.example.util.PdfGenerator
 import com.example.util.SpellCheckSuggestionBar
 import com.example.viewmodel.WaterPlantViewModel
@@ -60,6 +62,7 @@ fun ReceivePaymentScreen(
     onPaymentCompleted: () -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val customers by viewModel.customers.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
     val seenRecordKeys by viewModel.seenRecordKeys.collectAsState()
@@ -89,6 +92,7 @@ fun ReceivePaymentScreen(
     var selectedCustomer by remember { mutableStateOf(preSelectedCustomer) }
     var customerSearchQuery by remember { mutableStateOf("") }
     var showOnlyDueFilter by remember { mutableStateOf(true) }
+    var recentPaymentsNewestFirst by remember { mutableStateOf(true) }
 
     val todayDateStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
     var paymentDate by remember { mutableStateOf(todayDateStr) }
@@ -245,6 +249,19 @@ fun ReceivePaymentScreen(
     val duplicatePaymentClusters = remember(allPayments, canDeletePayment) {
         if (canDeletePayment) viewModel.findDuplicatePaymentClusters(allPayments) else emptyList()
     }
+    val orderedRecentPayments = remember(allPayments, recentPaymentsNewestFirst) {
+        if (recentPaymentsNewestFirst) {
+            allPayments.sortedWith(
+                compareByDescending<Payment> { it.date }
+                    .thenByDescending { it.createdAt }
+            )
+        } else {
+            allPayments.sortedWith(
+                compareBy<Payment> { it.date }
+                    .thenBy { it.createdAt }
+            )
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -352,7 +369,10 @@ fun ReceivePaymentScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(32.dp)
-                                    .clickable { showOnlyDueFilter = true }
+                                    .clickable {
+                                        AppHaptics.performFilter(view)
+                                        showOnlyDueFilter = true
+                                    }
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     Text(
@@ -1030,6 +1050,7 @@ fun ReceivePaymentScreen(
                                                 paymentDate = submitDate,
                                                 discount = submitDiscount
                                             )
+                                            AppHaptics.performSave(view)
                                             if (withSlip) {
                                                 receiptToShare = payment
                                             } else {
@@ -1111,18 +1132,55 @@ fun ReceivePaymentScreen(
         }
 
         // -------------------------------------------------------------
-        // 5. RECENT RECEIPTS HISTORY & VERIFICATION (Shown on main pending dues screen)
+        // 5. RECENT RECEIPTS HISTORY & VERIFICATION (Latest/Past payments cleanly on top)
         // -------------------------------------------------------------
         if (selectedCustomer == null) {
             item {
                 Spacer(modifier = Modifier.height(8.dp))
-                SectionHeader(
-                    title = "Recent Payment Receipts (حالیہ وصولیاں)",
-                    urduTitle = "وصولیاں اور ایڈمن تصدیق"
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        SectionHeader(
+                            title = "Recent Payment Receipts (حالیہ وصولیاں)",
+                            urduTitle = "وصولیاں اور ایڈمن تصدیق"
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = WaterSkyLight,
+                        modifier = Modifier
+                            .clickable {
+                                AppHaptics.performFilter(view)
+                                recentPaymentsNewestFirst = !recentPaymentsNewestFirst
+                            }
+                            .testTag("toggle_recent_payments_sort")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SwapVert,
+                                contentDescription = "Toggle Sort Order",
+                                tint = WaterNavyPrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (recentPaymentsNewestFirst) "Latest Top" else "Oldest Top",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = WaterNavyPrimary
+                            )
+                        }
+                    }
+                }
             }
 
-        if (allPayments.isEmpty()) {
+        if (orderedRecentPayments.isEmpty()) {
             item {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -1135,7 +1193,7 @@ fun ReceivePaymentScreen(
                 }
             }
         } else {
-            items(allPayments, key = { it.id }) { pay ->
+            items(orderedRecentPayments, key = { it.id }) { pay ->
                 val isNewPayment = viewModel.isRecordNewForCurrentUser(
                     type = "payment",
                     recordId = pay.id,

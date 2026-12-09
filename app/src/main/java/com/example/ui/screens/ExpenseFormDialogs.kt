@@ -570,6 +570,22 @@ fun AddExpenseDialog(
         staffMemberId: String,
         staffMemberName: String
     ) -> Unit)? = null,
+    onSaveWithSalaryMonth: ((
+        catId: String,
+        catName: String,
+        desc: String,
+        amt: Double,
+        method: PaymentMethod,
+        payee: String,
+        notes: String,
+        type: ExpenseType,
+        date: String,
+        source: PaymentSource,
+        invoiceNo: String,
+        staffMemberId: String,
+        staffMemberName: String,
+        salaryMonth: String
+    ) -> Unit)? = null,
     onSaveWithMaterialRefill: ((
         materialId: String,
         qty: Double,
@@ -641,8 +657,13 @@ fun AddExpenseDialog(
                 onGetWorkerSalarySummary = onGetWorkerSalarySummary,
                 onBack = { step = AddExpenseStep.CHOICE },
                 onDismiss = onDismiss,
-                onSubmit = { catId, catName, desc, amt, method, vendor, notes, expType, date, source, staffId, staffName, _ ->
-                    if (onSaveWithSourceAndStaff != null) {
+                onSubmit = { catId, catName, desc, amt, method, vendor, notes, expType, date, source, staffId, staffName, salaryMonth, _ ->
+                    if (onSaveWithSalaryMonth != null) {
+                        onSaveWithSalaryMonth(
+                            catId, catName, desc, amt, method, vendor, notes,
+                            expType, date, source, "", staffId, staffName, salaryMonth
+                        )
+                    } else if (onSaveWithSourceAndStaff != null) {
                         onSaveWithSourceAndStaff(
                             catId, catName, desc, amt, method, vendor, notes,
                             expType, date, source, "", staffId, staffName
@@ -850,6 +871,7 @@ private fun NonInventoryExpenseFormDialog(
         source: PaymentSource,
         staffId: String,
         staffName: String,
+        salaryMonth: String,
         editReason: String
     ) -> Unit
 ) {
@@ -926,8 +948,36 @@ private fun NonInventoryExpenseFormDialog(
         if (expenseDate.length >= 7) expenseDate.substring(0, 7)
         else SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
     }
-    val workerSummary = remember(selectedWorker, expenseMonth) {
-        selectedWorker?.let { w -> onGetWorkerSalarySummary?.invoke(w.id, expenseMonth) }
+    fun shiftYearMonth(ym: String, deltaMonths: Int): String {
+        val parts = ym.split("-")
+        val y = parts.getOrNull(0)?.toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+        val m = (parts.getOrNull(1)?.toIntOrNull() ?: (Calendar.getInstance().get(Calendar.MONTH) + 1)).coerceIn(1, 12)
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.YEAR, y)
+            set(Calendar.MONTH, m - 1)
+            add(Calendar.MONTH, deltaMonths)
+        }
+        return SimpleDateFormat("yyyy-MM", Locale.US).format(cal.time)
+    }
+    fun formatYearMonthLabel(ym: String): String {
+        val parts = ym.split("-")
+        val y = parts.getOrNull(0)?.toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+        val m = (parts.getOrNull(1)?.toIntOrNull() ?: (Calendar.getInstance().get(Calendar.MONTH) + 1)).coerceIn(1, 12)
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.YEAR, y)
+            set(Calendar.MONTH, m - 1)
+        }
+        return SimpleDateFormat("MMM yyyy", Locale.US).format(cal.time)
+    }
+    val prevExpenseMonth = remember(expenseMonth) { shiftYearMonth(expenseMonth, -1) }
+    var salaryMonthOverride by remember {
+        mutableStateOf(initialExpense?.salaryMonth?.trim()?.take(7).orEmpty())
+    }
+    val effectiveSalaryMonth = salaryMonthOverride.ifBlank { expenseMonth }
+    val workerSummary = remember(selectedWorker, effectiveSalaryMonth) {
+        selectedWorker?.let { w -> onGetWorkerSalarySummary?.invoke(w.id, effectiveSalaryMonth) }
     }
 
     val enteredAmt = amountText.trim().toDoubleOrNull() ?: 0.0
@@ -977,10 +1027,11 @@ private fun NonInventoryExpenseFormDialog(
                     isSubmitting = true
                     val staffId = if (isSalaryCategory) selectedWorker?.id.orEmpty() else ""
                     val staffName = if (isSalaryCategory) selectedWorker?.name.orEmpty() else ""
+                    val finalSalaryMonth = if (isSalaryCategory) effectiveSalaryMonth else ""
                     val finalVendor = vendorName.trim().ifBlank { staffName }
                     onSubmit(
                         cat.id, cat.name, finalDesc, amt, paymentMethod, finalVendor,
-                        notes.trim(), selectedType, expenseDate, paymentSource, staffId, staffName, ""
+                        notes.trim(), selectedType, expenseDate, paymentSource, staffId, staffName, finalSalaryMonth, ""
                     )
                 }
             }
@@ -1047,9 +1098,10 @@ private fun NonInventoryExpenseFormDialog(
                 Button(
                     onClick = {
                         showEditConfirm = false
+                        val finalSalaryMonth = if (isSalaryCategory) effectiveSalaryMonth else ""
                         onSubmit(
                             cat.id, cat.name, finalDesc, amt, paymentMethod, finalVendor,
-                            notes.trim(), selectedType, expenseDate, paymentSource, staffId, staffName, editReasonText.trim()
+                            notes.trim(), selectedType, expenseDate, paymentSource, staffId, staffName, finalSalaryMonth, editReasonText.trim()
                         )
                     },
                     colors = waterPrimaryButtonColors(),
@@ -1185,7 +1237,7 @@ private fun NonInventoryExpenseFormDialog(
                 .testTag("expense_category_dropdown")
         )
 
-        // Optional Staff Salary Selector when Staff Salary category chosen
+        // Optional Staff Salary Selector + Target Salary Month (supports previous month!)
         if (isSalaryCategory && activeWorkers.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -1197,25 +1249,132 @@ private fun NonInventoryExpenseFormDialog(
                     modifier = Modifier.padding(7.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    // Salary For Month selector (Current Month / Previous Month / Stepper)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Salary Month (مہینہ):",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = WaterNavyPrimary
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (effectiveSalaryMonth == prevExpenseMonth) WaterNavyPrimary else Color.White,
+                                border = BorderStroke(0.7.dp, WaterNavyPrimary.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .clickable {
+                                        salaryMonthOverride = prevExpenseMonth
+                                        selectedWorker?.let { w ->
+                                            val sum = onGetWorkerSalarySummary?.invoke(w.id, prevExpenseMonth)
+                                            if (sum != null && sum.remainingSalary > 0.0) {
+                                                amountText = sum.remainingSalary.toInt().toString()
+                                            }
+                                            if (!isEdit) {
+                                                description = "Salary (${formatYearMonthLabel(prevExpenseMonth)}) paid to Mr. ${w.name}"
+                                                lastAutoDescription = description
+                                            }
+                                        }
+                                    }
+                                    .testTag("salary_month_prev_btn")
+                            ) {
+                                Text(
+                                    text = "Prev (${formatYearMonthLabel(prevExpenseMonth).take(3)})",
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (effectiveSalaryMonth == prevExpenseMonth) Color.White else WaterNavyPrimary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (effectiveSalaryMonth == expenseMonth) WaterNavyPrimary else Color.White,
+                                border = BorderStroke(0.7.dp, WaterNavyPrimary.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .clickable {
+                                        salaryMonthOverride = expenseMonth
+                                        selectedWorker?.let { w ->
+                                            val sum = onGetWorkerSalarySummary?.invoke(w.id, expenseMonth)
+                                            if (sum != null && sum.remainingSalary > 0.0) {
+                                                amountText = sum.remainingSalary.toInt().toString()
+                                            }
+                                            if (!isEdit) {
+                                                description = "Salary / Advance paid to Mr. ${w.name}"
+                                                lastAutoDescription = description
+                                            }
+                                        }
+                                    }
+                                    .testTag("salary_month_curr_btn")
+                            ) {
+                                Text(
+                                    text = formatYearMonthLabel(expenseMonth).take(3),
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (effectiveSalaryMonth == expenseMonth) Color.White else WaterNavyPrimary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.White,
+                                border = BorderStroke(0.7.dp, BorderLight),
+                                modifier = Modifier.clickable {
+                                    val older = shiftYearMonth(effectiveSalaryMonth, -1)
+                                    salaryMonthOverride = older
+                                    selectedWorker?.let { w ->
+                                        val sum = onGetWorkerSalarySummary?.invoke(w.id, older)
+                                        if (sum != null && sum.remainingSalary > 0.0) {
+                                            amountText = sum.remainingSalary.toInt().toString()
+                                        }
+                                        if (!isEdit) {
+                                            description = "Salary (${formatYearMonthLabel(older)}) paid to Mr. ${w.name}"
+                                            lastAutoDescription = description
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    text = "◀",
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = WaterNavyPrimary,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+
                     SmartCompactDropdown(
-                        label = "Staff Member (عملہ)*",
+                        label = "Staff Member (عملہ)* • ${formatYearMonthLabel(effectiveSalaryMonth)}",
                         selectedText = selectedWorker?.name.orEmpty(),
                         options = activeWorkers,
                         optionLabel = { w ->
-                            val sum = onGetWorkerSalarySummary?.invoke(w.id, expenseMonth)
-                            if (sum != null && sum.paidOrAdvanceThisMonth > 0.0) {
-                                "${w.name} • Rem Rs. ${sum.remainingSalary.toInt()}"
-                            } else {
-                                "${w.name} • Rs. ${w.monthlySalary.toInt()}"
+                            val sum = onGetWorkerSalarySummary?.invoke(w.id, effectiveSalaryMonth)
+                            when {
+                                sum != null && sum.joinedAfterMonth -> "${w.name} • Not joined (${w.joiningDate})"
+                                sum != null && sum.paidOrAdvanceThisMonth > 0.0 -> "${w.name} • Rem Rs. ${sum.remainingSalary.toInt()}"
+                                sum != null -> "${w.name} • Rs. ${sum.payableSalaryForMonth.toInt()}"
+                                else -> "${w.name} • Rs. ${w.monthlySalary.toInt()}"
                             }
                         },
                         onOptionSelected = { worker ->
                             selectedWorker = worker
                             vendorName = worker.name
-                            val sum = onGetWorkerSalarySummary?.invoke(worker.id, expenseMonth)
+                            val sum = onGetWorkerSalarySummary?.invoke(worker.id, effectiveSalaryMonth)
                             val remAmount = sum?.remainingSalary ?: worker.monthlySalary
                             if (remAmount > 0.0) amountText = remAmount.toInt().toString()
-                            val workerDesc = "Salary / Advance paid to Mr. ${worker.name}"
+                            val workerDesc = if (effectiveSalaryMonth != expenseMonth) {
+                                "Salary (${formatYearMonthLabel(effectiveSalaryMonth)}) paid to Mr. ${worker.name}"
+                            } else {
+                                "Salary / Advance paid to Mr. ${worker.name}"
+                            }
                             if (!isEdit && (description.isBlank() || description == lastAutoDescription || description.startsWith("Salary"))) {
                                 description = workerDesc
                                 lastAutoDescription = workerDesc
@@ -1226,11 +1385,18 @@ private fun NonInventoryExpenseFormDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
                     workerSummary?.let { s ->
+                        val daysHint = if (s.workingDaysInMonth in 1 until s.totalDaysInMonth) {
+                            " (${s.workingDaysInMonth}/${s.totalDaysInMonth}d)"
+                        } else ""
                         Text(
-                            text = "Salary: Rs.${s.monthlySalary.toInt()}  •  Adv: Rs.${s.paidOrAdvanceThisMonth.toInt()}  •  Rem: Rs.${s.remainingSalary.toInt()}",
+                            text = if (s.joinedAfterMonth) {
+                                "Joined ${selectedWorker?.joiningDate} • Payable Rs.0 for ${formatYearMonthLabel(effectiveSalaryMonth)}"
+                            } else {
+                                "Payable$daysHint: Rs.${s.payableSalaryForMonth.toInt()}  •  Paid: Rs.${s.paidOrAdvanceThisMonth.toInt()}  •  Rem: Rs.${s.remainingSalary.toInt()}"
+                            },
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
-                            color = WaterNavyPrimary,
+                            color = if (s.joinedAfterMonth) WarningOrange else WaterNavyPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -2492,7 +2658,7 @@ fun EditExpenseDialog(
             initialExpense = expense,
             onBack = null,
             onDismiss = onDismiss,
-            onSubmit = { catId, catName, desc, amt, method, vendor, notes, expType, date, source, staffId, staffName, editReason ->
+            onSubmit = { catId, catName, desc, amt, method, vendor, notes, expType, date, source, staffId, staffName, salaryMonth, editReason ->
                 val updated = expense.copy(
                     date = date.ifBlank { expense.date },
                     categoryId = catId,
@@ -2506,6 +2672,7 @@ fun EditExpenseDialog(
                     expenseType = expType,
                     staffMemberId = staffId,
                     staffMemberName = staffName,
+                    salaryMonth = salaryMonth,
                     lastEditNote = editReason
                 )
                 onSave(updated)

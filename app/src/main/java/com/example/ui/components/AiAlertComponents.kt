@@ -502,120 +502,171 @@ fun AiAlertsInsightsDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(18.dp),
             color = WaterSkySurface,
-            shadowElevation = 12.dp,
+            shadowElevation = 10.dp,
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.90f)
-                .widthIn(max = 540.dp)
+                .fillMaxWidth(0.93f)
+                .heightIn(min = 340.dp, max = 610.dp)
+                .widthIn(max = 500.dp)
                 .testTag("ai_insights_panel_dialog")
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Header
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Compact, Smartly Aligned Header
                 Surface(color = WaterNavyPrimary, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(30.dp)
                                         .clip(CircleShape)
                                         .background(WaterCyanBright.copy(alpha = 0.22f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = WaterCyanBright, modifier = Modifier.size(20.dp))
+                                    Icon(
+                                        Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = WaterCyanBright,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "AI Business Partner",
                                         color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.ExtraBold
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = "${if (settings.mode == AiMode.HYBRID_ONLINE) "Gemini Hybrid" else "Offline Rules"} • $auditCount Audit, $tipCount Tips",
-                                        color = WaterSkyLight.copy(alpha = 0.85f),
-                                        fontSize = 9.5.sp
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = if (settings.mode == AiMode.HYBRID_ONLINE) "Hybrid AI" else "Smart Rules",
+                                            color = WaterSkyLight.copy(alpha = 0.85f),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (auditCount > 0) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = Color(0xFFEF5350).copy(alpha = 0.28f)
+                                            ) {
+                                                Text(
+                                                    text = "$auditCount Audit",
+                                                    color = Color(0xFFFFCDD2),
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                        if (tipCount > 0) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = WaterCyanBright.copy(alpha = 0.22f)
+                                            ) {
+                                                Text(
+                                                    text = "$tipCount Tips",
+                                                    color = WaterCyanBright,
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(7.dp),
                                     color = Color.White.copy(alpha = 0.16f),
                                     modifier = Modifier
                                         .clickable { onToggleLanguage() }
                                         .testTag("ai_panel_lang_toggle")
                                 ) {
                                     Text(
-                                        text = if (lang == AiLanguage.ROMAN_URDU) "Roman Urdu" else "English",
+                                        text = if (lang == AiLanguage.ROMAN_URDU) "UR" else "EN",
                                         color = Color.White,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                                     )
                                 }
-                                // AI Settings gear is strictly Admin-only; other users still use Audit, Tips & AI Chat!
                                 if (isAdmin) {
                                     IconButton(
                                         onClick = {
                                             onDismiss()
                                             onOpenAiSettings()
                                         },
-                                        modifier = Modifier.size(34.dp).testTag("ai_panel_open_settings_btn")
+                                        modifier = Modifier.size(30.dp).testTag("ai_panel_open_settings_btn")
                                     ) {
-                                        Icon(Icons.Default.Tune, contentDescription = "AI Settings", tint = Color.White, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.Tune, contentDescription = "AI Settings", tint = Color.White, modifier = Modifier.size(16.dp))
                                     }
                                 }
-                                IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(18.dp))
+                                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
-                        // Role Filter Chips
+                        // Compact Role Filter Pills
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             val allSelected = selectedRoleFilter == null
-                            FilterChip(
-                                selected = allSelected,
-                                onClick = { selectedRoleFilter = null },
-                                label = { Text("All (${alerts.size})", fontSize = 10.sp, fontWeight = FontWeight.Bold) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = WaterCyanBright,
-                                    selectedLabelColor = WaterNavyDark,
-                                    containerColor = Color.White.copy(alpha = 0.14f),
-                                    labelColor = Color.White
-                                ),
-                                border = null,
-                                modifier = Modifier.height(30.dp)
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (allSelected) WaterCyanBright else Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier.clickable { selectedRoleFilter = null }
+                            ) {
+                                Text(
+                                    text = "All (${alerts.size})",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (allSelected) WaterNavyDark else Color.White,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
                             AiRole.entries.forEach { role ->
                                 val count = alerts.count { it.role == role }
                                 val isSel = selectedRoleFilter == role
-                                FilterChip(
-                                    selected = isSel,
-                                    onClick = { selectedRoleFilter = role },
-                                    label = { Text("${role.labelEn} ($count)", fontSize = 10.sp, fontWeight = FontWeight.Bold) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = WaterCyanBright,
-                                        selectedLabelColor = WaterNavyDark,
-                                        containerColor = Color.White.copy(alpha = 0.14f),
-                                        labelColor = Color.White
-                                    ),
-                                    border = null,
-                                    modifier = Modifier.height(30.dp).testTag("ai_filter_${role.name.lowercase()}")
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isSel) WaterCyanBright else Color.White.copy(alpha = 0.14f),
+                                    modifier = Modifier
+                                        .clickable { selectedRoleFilter = role }
+                                        .testTag("ai_filter_${role.name.lowercase()}")
+                                ) {
+                                    Text(
+                                        text = "${role.labelEn} ($count)",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSel) WaterNavyDark else Color.White,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -624,10 +675,10 @@ fun AiAlertsInsightsDialog(
                 // AUDIT ALERTS & ONLINE DEEP INSIGHTS
                 Column(
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                         if (!settings.enabled) {
                             Card(
@@ -809,7 +860,7 @@ fun AiAlertsInsightsDialog(
                                     val borderColor = if (item.isAuditHighlight) AiAuditLightRedBorder else BorderLight
 
                                     Card(
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         colors = CardDefaults.cardColors(containerColor = bgColor),
                                         border = BorderStroke(1.dp, borderColor),
                                         modifier = Modifier
@@ -817,39 +868,39 @@ fun AiAlertsInsightsDialog(
                                             .clickable { focusedAlert = item }
                                             .testTag("ai_alert_card_${item.id}")
                                     ) {
-                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                                     Surface(
-                                                        shape = RoundedCornerShape(6.dp),
+                                                        shape = RoundedCornerShape(5.dp),
                                                         color = roleColor.copy(alpha = 0.14f)
                                                     ) {
                                                         Text(
                                                             text = item.role.labelEn,
-                                                            fontSize = 8.5.sp,
+                                                            fontSize = 8.sp,
                                                             fontWeight = FontWeight.ExtraBold,
                                                             color = roleColor,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                                                         )
                                                     }
                                                     if (item.isFromOnlineAi) {
-                                                        Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFEDE7F6)) {
+                                                        Surface(shape = RoundedCornerShape(5.dp), color = Color(0xFFEDE7F6)) {
                                                             Text(
                                                                 text = "Online AI",
-                                                                fontSize = 8.sp,
+                                                                fontSize = 7.5.sp,
                                                                 fontWeight = FontWeight.Bold,
                                                                 color = Color(0xFF5E35B1),
-                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                                                             )
                                                         }
                                                     }
                                                 }
                                                 Surface(
-                                                    shape = RoundedCornerShape(6.dp),
+                                                    shape = RoundedCornerShape(5.dp),
                                                     color = when (item.severity) {
                                                         AiAlertSeverity.CRITICAL -> AiAuditDarkRedText
                                                         AiAlertSeverity.AUDIT_WARNING -> Color(0xFFD32F2F)
@@ -862,34 +913,36 @@ fun AiAlertsInsightsDialog(
                                                             AiAlertSeverity.AUDIT_WARNING -> "AUDIT"
                                                             AiAlertSeverity.SUGGESTION -> "TIP"
                                                         },
-                                                        fontSize = 8.sp,
+                                                        fontSize = 7.5.sp,
                                                         fontWeight = FontWeight.ExtraBold,
                                                         color = Color.White,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                                                     )
                                                 }
                                             }
 
                                             Text(
                                                 text = item.title(lang),
-                                                fontSize = 11.5.sp,
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = if (item.isAuditHighlight) AiAuditDarkRedText else WaterNavyDark
                                             )
                                             Text(
                                                 text = item.message(lang),
-                                                fontSize = 10.sp,
+                                                fontSize = 9.5.sp,
                                                 color = TextPrimaryDark,
-                                                maxLines = 3,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
-                                                lineHeight = 14.sp
+                                                lineHeight = 13.sp
                                             )
                                             if (item.metricsSummary.isNotBlank()) {
                                                 Text(
                                                     text = item.metricsSummary,
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = TextSecondaryDark
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = TextSecondaryDark,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                             Row(
@@ -899,24 +952,24 @@ fun AiAlertsInsightsDialog(
                                             ) {
                                                 TextButton(
                                                     onClick = { handleScopedLearn(item, AiExceptionScope.ONE_TIME) },
-                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                                    modifier = Modifier.height(28.dp)
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                    modifier = Modifier.height(26.dp)
                                                 ) {
                                                     Text(
                                                         text = if (lang == AiLanguage.ROMAN_URDU) "Sirf Is Baar" else "Once",
-                                                        fontSize = 9.5.sp,
+                                                        fontSize = 9.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         color = WaterNavyPrimary
                                                     )
                                                 }
                                                 TextButton(
                                                     onClick = { handleScopedLearn(item, AiExceptionScope.ALWAYS_RULE) },
-                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                                    modifier = Modifier.height(28.dp)
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                    modifier = Modifier.height(26.dp)
                                                 ) {
                                                     Text(
                                                         text = if (lang == AiLanguage.ROMAN_URDU) "Hamesha" else "Always",
-                                                        fontSize = 9.5.sp,
+                                                        fontSize = 9.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         color = Color(0xFF5E35B1)
                                                     )
@@ -928,13 +981,13 @@ fun AiAlertsInsightsDialog(
                                                             containerColor = if (item.isAuditHighlight) AiAuditDarkRedText else WaterNavyPrimary,
                                                             contentColor = Color.White
                                                         ),
-                                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
+                                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
                                                         shape = RoundedCornerShape(7.dp),
-                                                        modifier = Modifier.height(28.dp)
+                                                        modifier = Modifier.height(26.dp)
                                                     ) {
                                                         Text(
                                                             text = item.fixLabel(lang).ifBlank { "Fix" },
-                                                            fontSize = 9.5.sp,
+                                                            fontSize = 9.sp,
                                                             fontWeight = FontWeight.Bold
                                                         )
                                                     }

@@ -375,6 +375,7 @@ data class CostingProfitLossReport(
     val monthlyOperationalCostsTotal: Double = 0.0,
     val dailyOperationalCostRate: Double = 0.0,
     val allocatedOperationalCost: Double = 0.0,
+    val dailyFuelCost: Double = 0.0,
     val totalOperationalAndStaffCost: Double = 0.0,
     val operationalCostBreakdown: List<OperationalCostBreakdownItem> = emptyList(),
     val opexExpenses: Double = 0.0,
@@ -456,7 +457,12 @@ data class WorkerSalarySummary(
     val workerId: String = "",
     val workerName: String = "",
     val month: String = "",
-    val monthlySalary: Double = 0.0,
+    val monthlySalary: Double = 0.0,         // Effective payable salary for this month (prorated by joiningDate; 0 if joined after month)
+    val fullMonthlySalary: Double = 0.0,     // Worker's full base monthly salary
+    val payableSalaryForMonth: Double = 0.0, // Same as prorated monthlySalary for explicit display
+    val workingDaysInMonth: Int = 0,         // Days active in this month from joiningDate onward
+    val totalDaysInMonth: Int = 30,          // Total calendar days in this month
+    val joinedAfterMonth: Boolean = false,   // True when viewing a month strictly before worker's joiningDate
     val paidOrAdvanceThisMonth: Double = 0.0,
     val remainingSalary: Double = 0.0,
     val paymentsCount: Int = 0

@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.LoginOutcome
 import com.example.data.WaterPlantRepository
 import com.example.model.*
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -109,8 +111,55 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         _userFeedbackMessage.value = "Pakistani male voice test chalu hai..."
     }
 
+    data class UndoActionBanner(
+        val id: Long = System.currentTimeMillis(),
+        val message: String,
+        val durationMs: Long = 5000L,
+        val onUndo: () -> Boolean
+    )
+
+    private val _pendingUndoAction = MutableStateFlow<UndoActionBanner?>(null)
+    val pendingUndoAction: StateFlow<UndoActionBanner?> = _pendingUndoAction.asStateFlow()
+    private var undoTimerJob: Job? = null
+
+    private fun offerUndo(message: String, onUndo: () -> Boolean) {
+        undoTimerJob?.cancel()
+        val banner = UndoActionBanner(
+            id = System.currentTimeMillis(),
+            message = message,
+            durationMs = 5000L,
+            onUndo = onUndo
+        )
+        _pendingUndoAction.value = banner
+        undoTimerJob = viewModelScope.launch {
+            delay(banner.durationMs)
+            if (_pendingUndoAction.value?.id == banner.id) {
+                _pendingUndoAction.value = null
+            }
+        }
+    }
+
+    fun performUndo(): Boolean {
+        val current = _pendingUndoAction.value ?: return false
+        undoTimerJob?.cancel()
+        _pendingUndoAction.value = null
+        val restored = current.onUndo()
+        _userFeedbackMessage.value = if (restored) {
+            "Undone! Record restored successfully."
+        } else {
+            "Could not undo this action."
+        }
+        return restored
+    }
+
+    fun dismissUndo() {
+        undoTimerJob?.cancel()
+        _pendingUndoAction.value = null
+    }
+
     override fun onCleared() {
         super.onCleared()
+        undoTimerJob?.cancel()
         voiceManagerInstance?.shutdown()
         voiceManagerInstance = null
     }
@@ -767,7 +816,8 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         paymentSource: PaymentSource = PaymentSource.PAY_FROM_SALE,
         invoiceNumber: String = "",
         staffMemberId: String = "",
-        staffMemberName: String = ""
+        staffMemberName: String = "",
+        salaryMonth: String = ""
     ) {
         val (voucher, wasDuplicateBlocked) = repository.addExpenseGuarded(
             categoryId = categoryId,
@@ -782,7 +832,8 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             paymentSource = paymentSource,
             invoiceNumber = invoiceNumber,
             staffMemberId = staffMemberId,
-            staffMemberName = staffMemberName
+            staffMemberName = staffMemberName,
+            salaryMonth = salaryMonth
         )
         if (wasDuplicateBlocked) {
             _userFeedbackMessage.value = "Duplicate expense blocked — $voucher was already recorded just now."
@@ -941,17 +992,29 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun deleteDelivery(deliveryId: String) {
+        val snapshot = repository.captureDeliveryUndoSnapshot(deliveryId)
         if (repository.deleteDelivery(deliveryId)) {
             _userFeedbackMessage.value = "Delivery deleted successfully"
+            if (snapshot != null) {
+                offerUndo("Deleted ${snapshot.delivery.deliveryNumber} (${snapshot.delivery.customerName})") {
+                    repository.restoreDeletedDelivery(snapshot)
+                }
+            }
         } else {
             _userFeedbackMessage.value = "Failed to delete delivery (Admin permission required)"
         }
     }
 
     fun updateDelivery(delivery: Delivery): Boolean {
+        val previous = repository.deliveries.value.find { it.id == delivery.id }
         val success = repository.updateDelivery(delivery)
         if (success) {
             _userFeedbackMessage.value = "Delivery updated successfully"
+            if (previous != null) {
+                offerUndo("Edited ${delivery.deliveryNumber} (${delivery.customerName})") {
+                    repository.updateDelivery(previous.copy(lastEditNote = "Undo edit"))
+                }
+            }
         } else {
             _userFeedbackMessage.value = "Failed to update delivery (check values or Admin permission)"
         }
@@ -969,8 +1032,14 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun deleteExpense(expenseId: String) {
+        val snapshot = repository.expenses.value.find { it.id == expenseId }
         if (repository.deleteExpense(expenseId)) {
             _userFeedbackMessage.value = "Expense voucher deleted successfully"
+            if (snapshot != null) {
+                offerUndo("Deleted ${snapshot.voucherNumber} (Rs. ${snapshot.amount.toInt()})") {
+                    repository.restoreDeletedExpense(snapshot)
+                }
+            }
         } else {
             _userFeedbackMessage.value = "Failed to delete expense (Admin permission required)"
         }
@@ -1065,9 +1134,15 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun updateExpense(expense: Expense): Boolean {
+        val previous = repository.expenses.value.find { it.id == expense.id }
         val success = repository.updateExpense(expense)
         if (success) {
             _userFeedbackMessage.value = "Expense voucher updated successfully"
+            if (previous != null) {
+                offerUndo("Edited ${expense.voucherNumber} (Rs. ${expense.amount.toInt()})") {
+                    repository.updateExpense(previous.copy(lastEditNote = "Undo edit"))
+                }
+            }
         } else {
             _userFeedbackMessage.value = "Failed to update expense (Admin permission required)"
         }
@@ -1075,8 +1150,14 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun deletePayment(paymentId: String) {
+        val snapshot = repository.payments.value.find { it.id == paymentId }
         if (repository.deletePayment(paymentId)) {
             _userFeedbackMessage.value = "Payment deleted & ledger recalculated"
+            if (snapshot != null) {
+                offerUndo("Deleted ${snapshot.receiptNumber} (${snapshot.customerName})") {
+                    repository.restoreDeletedPayment(snapshot)
+                }
+            }
         }
     }
 
@@ -1177,9 +1258,15 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun updatePayment(payment: Payment): Boolean {
+        val previous = repository.payments.value.find { it.id == payment.id }
         val ok = repository.updatePayment(payment)
         if (ok) {
             _userFeedbackMessage.value = "Payment ${payment.receiptNumber} updated."
+            if (previous != null) {
+                offerUndo("Edited ${payment.receiptNumber} (${payment.customerName})") {
+                    repository.updatePayment(previous)
+                }
+            }
         }
         return ok
     }
@@ -1617,7 +1704,48 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         return sb.toString()
     }
 
-    // 1. Daily Text Report (Customer-wise Deliveries, Customer-wise Payments, Expenses, Cash Closing)
+    fun getMonthVsMonthGrowthReport(
+        referenceDate: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    ): WaterPlantRepository.MonthVsMonthGrowthComparison {
+        return repository.getMonthVsMonthGrowthComparison(referenceDate)
+    }
+
+    fun formatMonthVsMonthGrowthBlock(
+        referenceDate: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    ): String {
+        val cmp = repository.getMonthVsMonthGrowthComparison(referenceDate)
+        val salesArrow = if (cmp.salesDiffAmount >= 0.0) "▲ +" else "▼ -"
+        val salesPctStr = cmp.salesChangePercent?.let {
+            val sign = if (it >= 0.0) "+" else ""
+            " (${sign}${String.format(Locale.US, "%.1f", it)}%)"
+        } ?: if (cmp.currentMonthSales > 0.0) " (New)" else ""
+
+        return buildString {
+            appendLine()
+            appendLine("📈 *MONTH-VS-MONTH GROWTH COMPARISON*")
+            appendLine("(${cmp.currentMonthLabel} vs ${cmp.previousMonthLabel})")
+            appendLine("--------------------------------")
+            appendLine("• This Month Sales: Rs. ${cmp.currentMonthSales.toInt()}")
+            appendLine("• Last Month Sales: Rs. ${cmp.previousMonthSales.toInt()}")
+            appendLine("• Growth / Change: ${salesArrow}Rs. ${kotlin.math.abs(cmp.salesDiffAmount).toInt()}$salesPctStr")
+            if (cmp.topAreaName != "N/A" && cmp.topAreaSales > 0.0) {
+                val areaDiff = cmp.topAreaSales - cmp.topAreaPrevSales
+                val areaSign = if (areaDiff >= 0.0) "+" else "-"
+                appendLine("• Top Profitable Area: ${cmp.topAreaName} (Est. Profit Rs. ${cmp.topAreaProfit.toInt()} | Sales Rs. ${cmp.topAreaSales.toInt()}, ${areaSign}Rs. ${kotlin.math.abs(areaDiff).toInt()} vs last mo)")
+            } else {
+                appendLine("• Top Profitable Area: No area sales recorded yet")
+            }
+            if (cmp.spikeDiffAmount > 0.0 && cmp.topSpikeExpenseCategory != "None") {
+                val spikePctText = cmp.spikePercent?.let { " (+${String.format(Locale.US, "%.0f", it)}%)" } ?: " (New)"
+                appendLine("• Expense Spike Alert: ${cmp.topSpikeExpenseCategory} — Rs. ${cmp.spikeCurrentAmount.toInt()} vs Rs. ${cmp.spikePreviousAmount.toInt()} (+Rs. ${cmp.spikeDiffAmount.toInt()}$spikePctText)")
+            } else {
+                appendLine("• Expense Spike Alert: Expenses well controlled vs last month")
+            }
+            appendLine("================================")
+        }
+    }
+
+    // 1. Daily Text Report (Customer-wise Deliveries, Customer-wise Payments, Expenses, Cash Closing + Month-vs-Month Growth)
     fun generateDailyReportSummary(): String {
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val dateDisplay = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date())
@@ -1628,7 +1756,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         val todaySubmittedClosing = cashClosings.value
             .filter { it.date == today }
             .maxByOrNull { it.closedAt }
-        return generatePeriodTextReport(
+        val baseReport = generatePeriodTextReport(
             periodLabel = "Daily Report",
             dateLabel = dateDisplay,
             periodDeliveries = todayDeliveries,
@@ -1637,6 +1765,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             cashClosingSummary = todayCashSummary,
             submittedCashClosing = todaySubmittedClosing
         )
+        return baseReport + formatMonthVsMonthGrowthBlock(today)
     }
 
     // 2. Weekly Text Report (Last 7 Days — Customer-wise Deliveries, Customer-wise Payments, Expenses)

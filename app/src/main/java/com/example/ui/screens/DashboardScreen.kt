@@ -1101,6 +1101,25 @@ fun DashboardScreen(
                 )
                 showAddExpenseDialog = false
             },
+            onSaveWithSalaryMonth = { catId, catName, desc, amt, method, payee, notes, type, date, source, invoiceNo, staffId, staffName, salMonth ->
+                viewModel.addExpense(
+                    categoryId = catId,
+                    categoryName = catName,
+                    description = desc,
+                    amount = amt,
+                    method = method,
+                    payee = payee,
+                    notes = notes,
+                    type = type,
+                    expenseDate = date,
+                    paymentSource = source,
+                    invoiceNumber = invoiceNo,
+                    staffMemberId = staffId,
+                    staffMemberName = staffName,
+                    salaryMonth = salMonth
+                )
+                showAddExpenseDialog = false
+            },
             onSaveWithMaterialRefill = { matId, qty, unitCost, catId, catName, expType, desc, supplier, invoiceNo, notes, date, source, method ->
                 viewModel.recordExpenseWithMaterialRefill(
                     materialId = matId,

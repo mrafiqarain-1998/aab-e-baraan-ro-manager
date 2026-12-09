@@ -63,6 +63,7 @@ data class Expense(
     val invoiceNumber: String = "",
     val staffMemberId: String = "",
     val staffMemberName: String = "",
+    val salaryMonth: String = "", // Optional YYYY-MM target month when paying Staff Salary (e.g., previous month)
     val lastEditedAt: Long = 0L,
     val lastEditedBy: String = "",
     val lastEditedByUid: String = "",

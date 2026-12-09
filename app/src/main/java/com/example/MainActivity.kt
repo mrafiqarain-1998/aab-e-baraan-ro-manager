@@ -12,8 +12,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import com.example.util.TransactionNotificationHelper
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -26,11 +31,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.util.AppHaptics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -256,10 +263,33 @@ fun MainAppScaffold(
     var settingsNavNonce by remember { mutableIntStateOf(0) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val pendingUndoAction by viewModel.pendingUndoAction.collectAsState()
+    val localView = LocalView.current
+
+    LaunchedEffect(pendingUndoAction?.id) {
+        val undo = pendingUndoAction
+        if (undo != null) {
+            if (undo.message.startsWith("Deleted", ignoreCase = true)) {
+                AppHaptics.performDelete(localView)
+            } else {
+                AppHaptics.performSave(localView)
+            }
+        }
+    }
 
     LaunchedEffect(feedbackMessage) {
-        if (feedbackMessage != null) {
-            snackbarHostState.showSnackbar(feedbackMessage!!)
+        val msg = feedbackMessage
+        if (msg != null) {
+            if (pendingUndoAction == null) {
+                val lower = msg.lowercase()
+                when {
+                    lower.contains("deleted") || lower.contains("removed") -> AppHaptics.performDelete(localView)
+                    lower.contains("saved") || lower.contains("updated") || lower.contains("added") ||
+                        lower.contains("generated") || lower.contains("submitted") || lower.contains("restored") ->
+                        AppHaptics.performSave(localView)
+                }
+                snackbarHostState.showSnackbar(msg)
+            }
             viewModel.clearFeedback()
         }
     }
@@ -543,6 +573,7 @@ fun MainAppScaffold(
                             selected = currentScreen == screen,
                             alwaysShowLabel = true,
                             onClick = {
+                                AppHaptics.performFilter(localView)
                                 if (currentScreen == screen) {
                                     if (screen == AppScreen.SETTINGS) {
                                         settingsInitialTab = null
@@ -856,6 +887,101 @@ fun MainAppScaffold(
                 }
             }
             AabLogoWatermarkOverlay()
+
+            // Clean 5-Second Floating Undo Bar (for accidental Delete / Edit recovery)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = pendingUndoAction != null,
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(tween(180)),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                pendingUndoAction?.let { undoBanner ->
+                    val progress = remember(undoBanner.id) { Animatable(1f) }
+                    LaunchedEffect(undoBanner.id) {
+                        progress.snapTo(1f)
+                        progress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(
+                                durationMillis = undoBanner.durationMs.toInt(),
+                                easing = LinearEasing
+                            )
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF0F2537),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 480.dp)
+                            .testTag("floating_undo_bar")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Restore,
+                                    contentDescription = null,
+                                    tint = WaterCyanBright,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = undoBanner.message,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        AppHaptics.performSave(localView)
+                                        viewModel.performUndo()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .testTag("floating_undo_btn")
+                                ) {
+                                    Text(
+                                        text = "UNDO",
+                                        color = WaterCyanBright,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.dismissUndo() },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Dismiss undo",
+                                        tint = Color.White.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                            LinearProgressIndicator(
+                                progress = { progress.value },
+                                color = WaterCyanBright,
+                                trackColor = Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
         }
     }

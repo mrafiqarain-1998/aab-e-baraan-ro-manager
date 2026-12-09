@@ -366,7 +366,7 @@ fun CompactFormTextField(
             colors = colors,
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             container = {
-                OutlinedTextFieldDefaults.ContainerBox(
+                OutlinedTextFieldDefaults.Container(
                     enabled = true,
                     isError = false,
                     interactionSource = interactionSource,

@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.*
 import com.example.ui.components.CompactDropdownField
+import com.example.ui.components.CompactFormTextField
 import com.example.ui.components.MobileFormDialog
 import com.example.ui.theme.*
 import com.example.viewmodel.WaterPlantViewModel
@@ -86,11 +87,18 @@ fun StaffManagementSubTab(
     }
 
     val activeWorkers = remember(workers) { workers.filter { it.active } }
-    val totalMonthlyPayroll = remember(activeWorkers) { activeWorkers.sumOf { it.monthlySalary } }
+    val activeWorkersInMonth = remember(activeWorkers, summariesByWorkerId) {
+        activeWorkers.filter { summariesByWorkerId[it.id]?.joinedAfterMonth != true }
+    }
+    val totalMonthlyPayroll = remember(activeWorkers, summariesByWorkerId) {
+        activeWorkers.sumOf { summariesByWorkerId[it.id]?.payableSalaryForMonth ?: 0.0 }
+    }
     val totalPaidThisMonth = remember(activeWorkers, summariesByWorkerId) {
         activeWorkers.sumOf { summariesByWorkerId[it.id]?.paidOrAdvanceThisMonth ?: 0.0 }
     }
-    val totalRemainingThisMonth = (totalMonthlyPayroll - totalPaidThisMonth).coerceAtLeast(0.0)
+    val totalRemainingThisMonth = remember(activeWorkers, summariesByWorkerId) {
+        activeWorkers.sumOf { summariesByWorkerId[it.id]?.remainingSalary ?: 0.0 }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -194,9 +202,9 @@ fun StaffManagementSubTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         StaffKpiTile(
-                            label = "Monthly Salary",
+                            label = "Payable Salary",
                             value = "Rs. ${totalMonthlyPayroll.toInt()}",
-                            sub = "${activeWorkers.size} Active",
+                            sub = "${activeWorkersInMonth.size}/${activeWorkers.size} Counted",
                             valueColor = Color.White,
                             modifier = Modifier.weight(1f)
                         )
@@ -374,7 +382,9 @@ private fun PlantWorkerCard(
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
-    val isFullyPaid = worker.monthlySalary > 0.0 && summary.remainingSalary <= 0.0
+    val isJoinedAfterMonth = summary.joinedAfterMonth
+    val isProrated = !isJoinedAfterMonth && summary.workingDaysInMonth in 1 until summary.totalDaysInMonth
+    val isFullyPaid = !isJoinedAfterMonth && summary.payableSalaryForMonth > 0.0 && summary.remainingSalary <= 0.0
     val hasAdvance = summary.paidOrAdvanceThisMonth > 0.0
 
     Card(
@@ -488,6 +498,34 @@ private fun PlantWorkerCard(
                 }
             }
 
+            if (isJoinedAfterMonth) {
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = Color(0xFFF1F5F9),
+                    border = BorderStroke(0.6.dp, BorderLight),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Joined ${worker.joiningDate} • Not counted in ${summary.month}",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextSecondaryDark
+                        )
+                        Text(
+                            text = "Base: Rs.${worker.monthlySalary.toInt()}",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextMuted
+                        )
+                    }
+                }
+            }
+
             // Monthly Salary / Advance / Remaining strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -500,8 +538,31 @@ private fun PlantWorkerCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                        Text("Monthly Salary", fontSize = 8.sp, fontWeight = FontWeight.SemiBold, color = TextSecondaryDark)
-                        Text("Rs. ${worker.monthlySalary.toInt()}", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = WaterNavyDark)
+                        Text(
+                            text = when {
+                                isJoinedAfterMonth -> "Payable (0d)"
+                                isProrated -> "Payable (${summary.workingDaysInMonth}/${summary.totalDaysInMonth}d)"
+                                else -> "Monthly Salary"
+                            },
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isProrated) WaterBlueDeep else TextSecondaryDark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Rs. ${summary.payableSalaryForMonth.toInt()}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (isJoinedAfterMonth) TextMuted else WaterNavyDark
+                        )
+                        if (isProrated) {
+                            Text(
+                                text = "Full Rs.${worker.monthlySalary.toInt()}",
+                                fontSize = 7.5.sp,
+                                color = TextMuted
+                            )
+                        }
                     }
                 }
 
@@ -524,22 +585,45 @@ private fun PlantWorkerCard(
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = if (isFullyPaid) SuccessGreenLight else WaterSkyLight,
-                    border = BorderStroke(0.6.dp, if (isFullyPaid) SuccessGreen.copy(alpha = 0.4f) else WaterSkyButton.copy(alpha = 0.5f)),
+                    color = when {
+                        isJoinedAfterMonth -> Color(0xFFF1F5F9)
+                        isFullyPaid -> SuccessGreenLight
+                        else -> WaterSkyLight
+                    },
+                    border = BorderStroke(
+                        0.6.dp,
+                        when {
+                            isJoinedAfterMonth -> BorderLight
+                            isFullyPaid -> SuccessGreen.copy(alpha = 0.4f)
+                            else -> WaterSkyButton.copy(alpha = 0.5f)
+                        }
+                    ),
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                         Text(
-                            text = if (isFullyPaid) "Settled ✓" else "Remaining",
+                            text = when {
+                                isJoinedAfterMonth -> "Not Joined"
+                                isFullyPaid -> "Settled ✓"
+                                else -> "Remaining"
+                            },
                             fontSize = 8.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isFullyPaid) SuccessGreen else WaterNavyPrimary
+                            color = when {
+                                isJoinedAfterMonth -> TextMuted
+                                isFullyPaid -> SuccessGreen
+                                else -> WaterNavyPrimary
+                            }
                         )
                         Text(
                             text = "Rs. ${summary.remainingSalary.toInt()}",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = if (isFullyPaid) SuccessGreen else WaterNavyPrimary
+                            color = when {
+                                isJoinedAfterMonth -> TextMuted
+                                isFullyPaid -> SuccessGreen
+                                else -> WaterNavyPrimary
+                            }
                         )
                     }
                 }
@@ -610,115 +694,162 @@ private fun StaffWorkerFormDialog(
             }
         }
     ) {
-        OutlinedTextField(
+        // Row 1: Staff Full Name (Compact)
+        CompactFormTextField(
             value = name,
             onValueChange = { name = it; errorMsg = null },
-            label = { Text("Staff Full Name (نام)*", fontSize = 10.5.sp) },
-            singleLine = true,
+            label = "Staff Full Name (نام)*",
+            placeholder = "e.g. Muhammad Rashid",
             modifier = Modifier.fillMaxWidth().testTag("worker_name_input")
         )
 
-        OutlinedTextField(
-            value = cnic,
-            onValueChange = { cnic = it },
-            label = { Text("CNIC / NIC Number (شناختی کارڈ)", fontSize = 10.5.sp) },
-            placeholder = { Text("e.g. 42101-1234567-1", fontSize = 10.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("worker_cnic_input")
-        )
-
-        OutlinedTextField(
-            value = phone,
-            onValueChange = { phone = it },
-            label = { Text("Mobile Phone", fontSize = 10.5.sp) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("worker_phone_input")
-        )
-
-        CompactDropdownField(
-            label = "Designation (عہدہ)",
-            selectedText = designation,
-            options = WORKER_DESIGNATIONS,
-            optionLabel = { it },
-            onOptionSelected = { designation = it }
-        )
-
-        OutlinedTextField(
-            value = monthlySalary,
-            onValueChange = { monthlySalary = it.filter { ch -> ch.isDigit() || ch == '.' }; errorMsg = null },
-            label = { Text("Monthly Salary (Rs. ماہانہ تنخواہ)*", fontSize = 10.5.sp) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("worker_salary_input")
-        )
-
+        // Row 2: Designation + Mobile Phone (Smart 2-Column Alignment)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.Bottom
         ) {
-            OutlinedTextField(
-                value = joiningDate,
-                onValueChange = { joiningDate = it },
-                label = { Text("Joining Date", fontSize = 10.5.sp) },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
+            Box(modifier = Modifier.weight(1f)) {
+                CompactDropdownField(
+                    label = "Designation (عہدہ)",
+                    selectedText = designation,
+                    options = WORKER_DESIGNATIONS,
+                    optionLabel = { it },
+                    onOptionSelected = { designation = it }
+                )
+            }
+            CompactFormTextField(
+                value = phone,
+                onValueChange = { phone = it },
+                label = "Mobile Phone",
+                placeholder = "03XX-XXXXXXX",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                height = 38.dp,
+                modifier = Modifier.weight(1f).testTag("worker_phone_input")
             )
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = WaterSkyLight,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clickable {
-                        val cal = Calendar.getInstance()
-                        try { dateFormat.parse(joiningDate)?.let { cal.time = it } } catch (_: Exception) {}
-                        DatePickerDialog(
-                            context,
-                            { _, y, m, d ->
-                                val picked = Calendar.getInstance().apply { set(y, m, d) }
-                                joiningDate = dateFormat.format(picked.time)
-                            },
-                            cal.get(Calendar.YEAR),
-                            cal.get(Calendar.MONTH),
-                            cal.get(Calendar.DAY_OF_MONTH)
-                        ).show()
+        }
+
+        // Row 3: Monthly Salary + Joining Date (Smart 2-Column Alignment)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            CompactFormTextField(
+                value = monthlySalary,
+                onValueChange = { monthlySalary = it.filter { ch -> ch.isDigit() || ch == '.' }; errorMsg = null },
+                label = "Monthly Salary (Rs.)*",
+                placeholder = "e.g. 25000",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                height = 38.dp,
+                modifier = Modifier.weight(0.95f).testTag("worker_salary_input")
+            )
+            Column(modifier = Modifier.weight(1.05f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Joining Date (شمولیت)",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = WaterNavyPrimary,
+                    maxLines = 1
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, BorderLight),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clickable {
+                            val cal = Calendar.getInstance()
+                            try { dateFormat.parse(joiningDate)?.let { cal.time = it } } catch (_: Exception) {}
+                            DatePickerDialog(
+                                context,
+                                { _, y, m, d ->
+                                    val picked = Calendar.getInstance().apply { set(y, m, d) }
+                                    joiningDate = dateFormat.format(picked.time)
+                                },
+                                cal.get(Calendar.YEAR),
+                                cal.get(Calendar.MONTH),
+                                cal.get(Calendar.DAY_OF_MONTH)
+                            ).show()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = joiningDate.ifBlank { dateFormat.format(Date()) },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimaryDark,
+                            maxLines = 1
+                        )
+                        Icon(
+                            Icons.Default.CalendarMonth,
+                            contentDescription = "Pick Joining Date",
+                            tint = WaterNavyPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.CalendarMonth, contentDescription = "Pick Joining Date", tint = WaterNavyPrimary, modifier = Modifier.size(22.dp))
                 }
             }
         }
 
+        // Row 4: CNIC + Notes (Smart 2-Column Compact Row)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            CompactFormTextField(
+                value = cnic,
+                onValueChange = { cnic = it },
+                label = "CNIC / NIC (شناختی کارڈ)",
+                placeholder = "42101-1234567-1",
+                modifier = Modifier.weight(1.05f).testTag("worker_cnic_input")
+            )
+            CompactFormTextField(
+                value = notes,
+                onValueChange = { notes = it },
+                label = "Notes (اختیاری)",
+                placeholder = "Short note...",
+                modifier = Modifier.weight(0.95f)
+            )
+        }
+
         if (existing != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = WaterSkySurface,
+                border = BorderStroke(0.6.dp, BorderLight),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Active Staff Member", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyDark)
-                Switch(
-                    checked = active,
-                    onCheckedChange = { active = it },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = SuccessGreen
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Active Staff Member", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyDark)
+                    Switch(
+                        checked = active,
+                        onCheckedChange = { active = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = SuccessGreen
+                        )
                     )
-                )
+                }
             }
         }
 
-        OutlinedTextField(
-            value = notes,
-            onValueChange = { notes = it },
-            label = { Text("Notes (Optional)", fontSize = 10.5.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
         if (errorMsg != null) {
-            Text(errorMsg!!, color = ErrorRed, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            Text(errorMsg!!, color = ErrorRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

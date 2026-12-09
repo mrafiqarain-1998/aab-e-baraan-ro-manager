@@ -4384,7 +4384,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
         linkedInventoryTransactionId: String = "",
         isInventoryExpense: Boolean = false,
         inventoryItems: List<ExpenseInventoryLineItem> = emptyList(),
-        allowDuplicate: Boolean = false
+        allowDuplicate: Boolean = false,
+        salaryMonth: String = ""
     ): String {
         return addExpenseGuarded(
             categoryId = categoryId,
@@ -4408,7 +4409,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
             linkedInventoryTransactionId = linkedInventoryTransactionId,
             isInventoryExpense = isInventoryExpense,
             inventoryItems = inventoryItems,
-            allowDuplicate = allowDuplicate
+            allowDuplicate = allowDuplicate,
+            salaryMonth = salaryMonth
         ).first
     }
 
@@ -4439,7 +4441,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
         linkedInventoryTransactionId: String = "",
         isInventoryExpense: Boolean = false,
         inventoryItems: List<ExpenseInventoryLineItem> = emptyList(),
-        allowDuplicate: Boolean = false
+        allowDuplicate: Boolean = false,
+        salaryMonth: String = ""
     ): Pair<String, Boolean> = synchronized(mutationLock) {
         if (!hasPermission(AppModule.EXPENSES, PermissionAction.ADD)) return@synchronized Pair("", false)
         val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
@@ -4450,6 +4453,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val cleanNotes = notes.trim()
         val cleanInv = invoiceNumber.trim()
         val cleanStaffId = staffMemberId.trim()
+        val cleanSalaryMonth = salaryMonth.trim().take(7)
 
         if (!allowDuplicate && amount > 0.0) {
             val recentDuplicate = _expenses.value.firstOrNull { existing ->
@@ -4464,6 +4468,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     existing.notes.trim() == cleanNotes &&
                     existing.invoiceNumber.trim() == cleanInv &&
                     existing.staffMemberId.trim() == cleanStaffId &&
+                    existing.salaryMonth.trim().take(7) == cleanSalaryMonth &&
                     (nowMillis - existing.createdAt) in 0L..30_000L
             }
             if (recentDuplicate != null) {
@@ -4511,6 +4516,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 invoiceNumber = cleanInv,
                 staffMemberId = cleanStaffId,
                 staffMemberName = staffMemberName.trim(),
+                salaryMonth = cleanSalaryMonth,
                 viewedBy = listOfNotNull(buildCurrentUserViewEntry(nowMillis))
             )
             _expenses.value = listOf(expense) + _expenses.value
@@ -5224,10 +5230,119 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
     }
 
+    private fun daysInYearMonth(yearMonth: String): Int {
+        val parts = yearMonth.split("-")
+        val yr = parts.getOrNull(0)?.toIntOrNull() ?: 2026
+        val mo = (parts.getOrNull(1)?.toIntOrNull() ?: 1).coerceIn(1, 12)
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.DAY_OF_MONTH, 1)
+        cal.set(Calendar.YEAR, yr)
+        cal.set(Calendar.MONTH, mo - 1)
+        return cal.getActualMaximum(Calendar.DAY_OF_MONTH).coerceAtLeast(28)
+    }
+
     /**
-     * Computes live monthly salary, advance/paid total, and remaining payable salary for a worker.
-     * Backward-compatible: matches both newly linked expenses (staffMemberId) and legacy salary expenses
-     * where payee or description matches the worker's name in that month.
+     * Calculates a worker's prorated payable salary for a given month ("yyyy-MM")
+     * based on their joiningDate ("yyyy-MM-dd"):
+     * - Joined on/before 1st of month (or blank joiningDate): full monthlySalary
+     * - Joined after end of month: Rs. 0 (worker still visible in list, salary not counted)
+     * - Joined mid-month (e.g. 15th): prorated by working days (daysInMonth - joinDay + 1) / daysInMonth
+     */
+    fun calculateProratedWorkerSalaryForMonth(
+        worker: PlantWorker,
+        month: String
+    ): Triple<Double, Int, Pair<Int, Boolean>> {
+        val cleanMonth = if (month.length >= 7) month.take(7) else SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+        val daysInMonth = daysInYearMonth(cleanMonth)
+        val monthStart = "$cleanMonth-01"
+        val monthEnd = String.format(Locale.US, "%s-%02d", cleanMonth, daysInMonth)
+        val joinDate = worker.joiningDate.trim()
+
+        if (worker.monthlySalary <= 0.0) {
+            val after = joinDate.length >= 10 && joinDate > monthEnd
+            return Triple(0.0, if (after) 0 else daysInMonth, Pair(daysInMonth, after))
+        }
+        if (joinDate.length < 10 || joinDate <= monthStart) {
+            return Triple(worker.monthlySalary, daysInMonth, Pair(daysInMonth, false))
+        }
+        if (joinDate > monthEnd) {
+            return Triple(0.0, 0, Pair(daysInMonth, true))
+        }
+        val joinDay = joinDate.substring(8, 10).toIntOrNull()?.coerceIn(1, daysInMonth) ?: 1
+        val workingDays = (daysInMonth - joinDay + 1).coerceIn(1, daysInMonth)
+        val prorated = if (workingDays >= daysInMonth) {
+            worker.monthlySalary
+        } else {
+            kotlin.math.round((worker.monthlySalary * workingDays.toDouble() / daysInMonth.toDouble()) * 100.0) / 100.0
+        }
+        return Triple(prorated, workingDays, Pair(daysInMonth, false))
+    }
+
+    /**
+     * Calculates a worker's prorated salary cost across any [startDate..endDate] range ("yyyy-MM-dd"),
+     * counting salary strictly from worker.joiningDate onwards.
+     */
+    fun calculateWorkerSalaryCostForDateRange(
+        worker: PlantWorker,
+        startDate: String,
+        endDate: String
+    ): Double {
+        if (!worker.active || worker.monthlySalary <= 0.0) return 0.0
+        val joinDate = worker.joiningDate.trim()
+        if (joinDate.length >= 10 && joinDate > endDate) return 0.0
+
+        val effectiveStart = if (joinDate.length >= 10 && joinDate > startDate) joinDate else startDate
+        if (effectiveStart > endDate) return 0.0
+
+        val startParts = effectiveStart.split("-")
+        val endParts = endDate.split("-")
+        var curYear = startParts.getOrNull(0)?.toIntOrNull() ?: return 0.0
+        var curMonth = (startParts.getOrNull(1)?.toIntOrNull() ?: 1).coerceIn(1, 12)
+        val endYear = endParts.getOrNull(0)?.toIntOrNull() ?: curYear
+        val endMonth = (endParts.getOrNull(1)?.toIntOrNull() ?: curMonth).coerceIn(1, 12)
+
+        var totalSalaryCost = 0.0
+        var guard = 0
+        while ((curYear < endYear || (curYear == endYear && curMonth <= endMonth)) && guard < 120) {
+            guard++
+            val ym = String.format(Locale.US, "%04d-%02d", curYear, curMonth)
+            val daysInM = daysInYearMonth(ym)
+            val mStart = "$ym-01"
+            val mEnd = String.format(Locale.US, "%s-%02d", ym, daysInM)
+            val segStart = if (effectiveStart > mStart) effectiveStart else mStart
+            val segEnd = if (endDate < mEnd) endDate else mEnd
+            if (segStart <= segEnd) {
+                val d1 = segStart.substring(8, 10).toIntOrNull()?.coerceIn(1, daysInM) ?: 1
+                val d2 = segEnd.substring(8, 10).toIntOrNull()?.coerceIn(1, daysInM) ?: daysInM
+                val activeDays = (d2 - d1 + 1).coerceAtLeast(0)
+                totalSalaryCost += if (activeDays >= daysInM) {
+                    worker.monthlySalary
+                } else {
+                    worker.monthlySalary * (activeDays.toDouble() / daysInM.toDouble())
+                }
+            }
+            curMonth++
+            if (curMonth > 12) {
+                curMonth = 1
+                curYear++
+            }
+        }
+        return totalSalaryCost
+    }
+
+    private fun isFuelExpense(exp: Expense): Boolean {
+        if (exp.categoryId == "cat_fuel") return true
+        val catLower = exp.categoryName.lowercase(Locale.US)
+        return catLower.contains("fuel") ||
+            catLower.contains("petrol") ||
+            catLower.contains("diesel") ||
+            catLower.contains("cng")
+    }
+
+    /**
+     * Computes live monthly salary (prorated by joiningDate), advance/paid total,
+     * and remaining payable salary for a worker.
+     * Supports paying previous/custom month's salary via Expense.salaryMonth.
      */
     fun getWorkerMonthlySalarySummary(
         workerId: String,
@@ -5238,9 +5353,12 @@ class WaterPlantRepository private constructor(private val context: Context) {
             ?: return WorkerSalarySummary(workerId = workerId, month = month)
         val cleanMonth = if (month.length >= 7) month.take(7) else SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
         val workerNameNorm = worker.name.trim()
+        val (payableForMonth, workingDays, meta) = calculateProratedWorkerSalaryForMonth(worker, cleanMonth)
+        val (totalDaysInMonth, joinedAfterMonth) = meta
 
         val matchedExpenses = expensesList.filter { exp ->
-            if (!exp.date.startsWith(cleanMonth)) return@filter false
+            val effectiveTargetMonth = exp.salaryMonth.trim().take(7).ifBlank { exp.date.take(7) }
+            if (effectiveTargetMonth != cleanMonth) return@filter false
             val isSalaryCategory = exp.categoryId == "cat_salary" ||
                 exp.categoryName.contains("salary", ignoreCase = true) ||
                 exp.staffMemberId.isNotBlank()
@@ -5253,12 +5371,17 @@ class WaterPlantRepository private constructor(private val context: Context) {
             }
         }
         val paidTotal = matchedExpenses.sumOf { it.amount }
-        val remaining = (worker.monthlySalary - paidTotal).coerceAtLeast(0.0)
+        val remaining = (payableForMonth - paidTotal).coerceAtLeast(0.0)
         return WorkerSalarySummary(
             workerId = worker.id,
             workerName = worker.name,
             month = cleanMonth,
-            monthlySalary = worker.monthlySalary,
+            monthlySalary = payableForMonth,
+            fullMonthlySalary = worker.monthlySalary,
+            payableSalaryForMonth = payableForMonth,
+            workingDaysInMonth = workingDays,
+            totalDaysInMonth = totalDaysInMonth,
+            joinedAfterMonth = joinedAfterMonth,
             paidOrAdvanceThisMonth = paidTotal,
             remainingSalary = remaining,
             paymentsCount = matchedExpenses.size
@@ -7194,14 +7317,24 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val profitBeforeOperationalCosts = totalSalesRevenue - totalBottleMaterialCost
 
         // Step 3A: Auto-fetched Active Staff Salaries from Staff Module (_plantWorkers)
-        val activeWorkers = _plantWorkers.value.filter { it.active && it.monthlySalary > 0.0 }
-        val monthlyStaffSalariesTotal = activeWorkers.sumOf { it.monthlySalary }
-        val dailyStaffSalaryRate = monthlyStaffSalariesTotal / daysInMonth.toDouble()
-        val allocatedStaffSalaryCost = when (period) {
-            CostingReportPeriod.DAILY -> dailyStaffSalaryRate
-            CostingReportPeriod.WEEKLY -> dailyStaffSalaryRate * 7.0
-            CostingReportPeriod.MONTHLY -> monthlyStaffSalariesTotal
-            CostingReportPeriod.YEARLY -> monthlyStaffSalariesTotal * 12.0
+        // Strictly prorated by each worker's joiningDate (0 before joiningDate, exact working days from joiningDate)
+        val allActiveSalariedWorkers = _plantWorkers.value.filter { it.active && it.monthlySalary > 0.0 }
+        val workersActiveInPeriod = allActiveSalariedWorkers.filter { w ->
+            val jDate = w.joiningDate.trim()
+            jDate.length < 10 || jDate <= endDate
+        }
+        val allocatedStaffSalaryCost = workersActiveInPeriod.sumOf { w ->
+            calculateWorkerSalaryCostForDateRange(w, startDate, endDate)
+        }
+        val monthlyStaffSalariesTotal = workersActiveInPeriod.sumOf { w ->
+            calculateProratedWorkerSalaryForMonth(w, monthKey).first
+        }
+        val dailyStaffSalaryRate = if (period == CostingReportPeriod.DAILY) {
+            allocatedStaffSalaryCost
+        } else if (daysInPeriod > 0) {
+            allocatedStaffSalaryCost / daysInPeriod.toDouble()
+        } else {
+            monthlyStaffSalariesTotal / daysInMonth.toDouble()
         }
 
         // Step 3B: Monthly Operational Costs (6 categories — Actual Expense overrides Budget when > 0)
@@ -7277,18 +7410,21 @@ class WaterPlantRepository private constructor(private val context: Context) {
             allocatedOperationalCost = monthlyOperationalCostsTotal * allocationFactor
         }
 
-        val totalOperationalAndStaffCost = allocatedStaffSalaryCost + allocatedOperationalCost
-
-        // Legacy OPEX/CAPEX/MonthlyRecurring tracking (for informational display & backward-compat fallback)
+        // Legacy OPEX/CAPEX/MonthlyRecurring tracking + Period Daily Fuel Cost
         val periodExpenses = _expenses.value.filter {
             it.date.isNotBlank() && it.date >= startDate && it.date <= endDate
         }
+        val dailyFuelCost = periodExpenses
+            .filter { it.expenseType == ExpenseType.OPEX && isFuelExpense(it) }
+            .sumOf { it.amount }
         val opexExpenses = periodExpenses
             .filter { it.expenseType == ExpenseType.OPEX }
             .sumOf { it.amount }
         val excludedCapex = periodExpenses
             .filter { it.expenseType == ExpenseType.CAPEX }
             .sumOf { it.amount }
+
+        val totalOperationalAndStaffCost = allocatedStaffSalaryCost + allocatedOperationalCost + dailyFuelCost
 
         val legacyMonthlyRecurringTotal = if (period == CostingReportPeriod.YEARLY) {
             val yearPrefix = String.format(Locale.US, "%04d-", refYear)
@@ -7313,10 +7449,11 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
 
         // Use Redesigned Section 4 formula whenever any new costing data (10-field bottle costing, staff salaries,
-        // or 6-item monthly operational costs) is active, or when no legacy monthlyRecurringExpenses exist.
+        // 6-item monthly operational costs, or daily fuel cost) is active, or when no legacy monthlyRecurringExpenses exist.
         val usesLegacyOnlyFormula = !usedDetailedCosting &&
-            monthlyStaffSalariesTotal <= 0.0 &&
+            allocatedStaffSalaryCost <= 0.0 &&
             monthlyOperationalCostsTotal <= 0.0 &&
+            dailyFuelCost <= 0.0 &&
             legacyMonthlyRecurringTotal > 0.0
 
         val totalCost: Double
@@ -7357,13 +7494,14 @@ class WaterPlantRepository private constructor(private val context: Context) {
             otherBottleUnitCost = totalOtherUnitCost,
             totalBottleAndPackingCost = totalBottleMaterialCost,
             profitBeforeOperationalCosts = profitBeforeOperationalCosts,
-            activeStaffCount = activeWorkers.size,
+            activeStaffCount = workersActiveInPeriod.size,
             monthlyStaffSalariesTotal = monthlyStaffSalariesTotal,
             dailyStaffSalaryRate = dailyStaffSalaryRate,
             allocatedStaffSalaryCost = allocatedStaffSalaryCost,
             monthlyOperationalCostsTotal = monthlyOperationalCostsTotal,
             dailyOperationalCostRate = dailyOperationalCostRate,
             allocatedOperationalCost = allocatedOperationalCost,
+            dailyFuelCost = dailyFuelCost,
             totalOperationalAndStaffCost = totalOperationalAndStaffCost,
             operationalCostBreakdown = opBreakdown,
             opexExpenses = opexExpenses,
@@ -8633,6 +8771,388 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
     }
 
+    // =========================================================================
+    // 5-SECOND UNDO SNAPSHOT & RESTORE HELPERS (Deliveries, Expenses, Payments)
+    // =========================================================================
+
+    data class DeliveryUndoSnapshot(
+        val delivery: Delivery,
+        val linkedInvoice: Invoice?,
+        val linkedPayments: List<Payment>,
+        val linkedBottleSales: List<BottleIssueSaleRecord>
+    )
+
+    fun captureDeliveryUndoSnapshot(deliveryId: String): DeliveryUndoSnapshot? = synchronized(mutationLock) {
+        val delivery = _deliveries.value.find { it.id == deliveryId } ?: return@synchronized null
+        val linkedInvoice = if (delivery.invoiceId.isNotEmpty()) {
+            _invoices.value.find { it.id == delivery.invoiceId }
+        } else null
+        val linkedPayments = _payments.value.filter { p ->
+            p.allocations.any { alloc ->
+                (delivery.invoiceId.isNotEmpty() && alloc.invoiceId == delivery.invoiceId) ||
+                    alloc.invoiceId == delivery.id ||
+                    alloc.invoiceId == "inv_${delivery.id}"
+            } || (delivery.deliveryNumber.isNotBlank() && p.notes.contains(delivery.deliveryNumber))
+        }
+        val linkedSales = _bottleIssueSales.value.filter {
+            it.referenceDeliveryId == deliveryId || (delivery.deliveryNumber.isNotBlank() && it.notes.contains(delivery.deliveryNumber))
+        }
+        DeliveryUndoSnapshot(delivery, linkedInvoice, linkedPayments, linkedSales)
+    }
+
+    fun restoreDeletedDelivery(snapshot: DeliveryUndoSnapshot): Boolean = synchronized(mutationLock) {
+        val delivery = snapshot.delivery
+        if (_deliveries.value.any { it.id == delivery.id }) return@synchronized false
+        withSyncAction("Undo Delete Delivery ${delivery.deliveryNumber}") {
+            fun isItemReturnable(item: DeliveryItem): Boolean {
+                val size = _bottleSizes.value.find { it.id == item.bottleSizeId }
+                return size?.isReturnableBottle ?: (item.bottleSizeId in listOf("size_19l", "size_12l"))
+            }
+            val returnableFull = delivery.items.filter(::isItemReturnable).sumOf { it.quantity }
+            val returnableEmpty = delivery.items.filter(::isItemReturnable).sumOf { it.emptyCollected }
+
+            val customer = getCustomerById(delivery.customerId)
+            if (customer != null) {
+                val netBalanceChange = delivery.totalAmount - delivery.paymentCollected
+                val netBottleChange = returnableFull - returnableEmpty
+                val updatedCust = customer.copy(
+                    currentBalance = customer.currentBalance + netBalanceChange,
+                    emptyBottlesOwed = (customer.emptyBottlesOwed + netBottleChange).coerceAtLeast(0),
+                    totalPurchases = (customer.totalPurchases + delivery.totalAmount).coerceAtLeast(0.0)
+                )
+                applyCustomerDeltaLocalAndCloud(
+                    updatedCust,
+                    mapOf(
+                        "currentBalance" to (updatedCust.currentBalance - customer.currentBalance),
+                        "emptyBottlesOwed" to (updatedCust.emptyBottlesOwed - customer.emptyBottlesOwed),
+                        "totalPurchases" to (updatedCust.totalPurchases - customer.totalPurchases)
+                    )
+                )
+            }
+
+            delivery.items.forEach { item ->
+                val ret = isItemReturnable(item)
+                if (item.variantId.isNotBlank()) {
+                    val bottleUnits = item.quantity * item.packSize.coerceAtLeast(1)
+                    adjustVariantDeliveryStock(
+                        bottleSizeId = item.bottleSizeId,
+                        variantId = item.variantId,
+                        packetDelta = -item.quantity,
+                        bottleFullDelta = -bottleUnits,
+                        totalSoldDelta = bottleUnits,
+                        reason = "Restored Delivery ${delivery.deliveryNumber} (${item.bottleName})"
+                    )
+                } else {
+                    adjustBottleStock(
+                        bottleSizeId = item.bottleSizeId,
+                        fullChange = -item.quantity,
+                        emptyChange = item.emptyCollected,
+                        withCustomersChange = if (ret) (item.quantity - item.emptyCollected) else 0,
+                        reason = "Restored Delivery ${delivery.deliveryNumber}",
+                        totalIssuedOrSoldChange = item.quantity
+                    )
+                }
+            }
+            storage.saveInventory(_inventory.value)
+
+            snapshot.linkedInvoice?.let { inv ->
+                if (_invoices.value.none { it.id == inv.id }) {
+                    _invoices.value = listOf(inv) + _invoices.value
+                    storage.saveInvoices(_invoices.value)
+                    syncDocument("invoices", inv.id, inv)
+                }
+            }
+            if (snapshot.linkedPayments.isNotEmpty()) {
+                val existingIds = _payments.value.map { it.id }.toSet()
+                val toAdd = snapshot.linkedPayments.filterNot { it.id in existingIds }
+                if (toAdd.isNotEmpty()) {
+                    _payments.value = (toAdd + _payments.value)
+                        .sortedWith(compareByDescending<Payment> { it.date }.thenByDescending { it.createdAt })
+                    storage.savePayments(_payments.value)
+                    toAdd.forEach { syncDocument("payments", it.id, it) }
+                }
+            }
+            if (snapshot.linkedBottleSales.isNotEmpty()) {
+                val existingSaleIds = _bottleIssueSales.value.map { it.id }.toSet()
+                val toAddSales = snapshot.linkedBottleSales.filterNot { it.id in existingSaleIds }
+                if (toAddSales.isNotEmpty()) {
+                    _bottleIssueSales.value = toAddSales + _bottleIssueSales.value
+                    storage.saveBottleIssueSales(_bottleIssueSales.value)
+                    toAddSales.forEach { syncDocument("bottleIssueSales", it.id, it) }
+                }
+            }
+
+            _deliveries.value = listOf(delivery) + _deliveries.value
+            storage.saveDeliveries(_deliveries.value)
+            syncDocument("deliveries", delivery.id, delivery)
+            appendAuditLog(
+                AuditActionType.CREATE,
+                AppModule.DELIVERIES,
+                delivery.id,
+                "Undo Delete • ${delivery.deliveryNumber}",
+                updatedValue = "Rs. ${delivery.totalAmount.toInt()}"
+            )
+            true
+        }
+    }
+
+    fun restoreDeletedExpense(expense: Expense): Boolean = synchronized(mutationLock) {
+        if (_expenses.value.any { it.id == expense.id }) return@synchronized false
+        withSyncAction("Undo Delete Expense ${expense.voucherNumber}") {
+            val itemsToRestore = expense.effectiveInventoryItems
+            val restoredExpense = if (itemsToRestore.isNotEmpty()) {
+                val applied = applyInventoryLineItemsLocked(
+                    items = itemsToRestore,
+                    effectiveDate = expense.date,
+                    supplierName = expense.payee.ifBlank { "Supplier" },
+                    invoiceNo = expense.invoiceNumber,
+                    notes = expense.notes,
+                    paymentSource = expense.paymentSource,
+                    paymentMethod = expense.paymentMethod
+                )
+                expense.copy(inventoryItems = applied)
+            } else {
+                expense
+            }
+            _expenses.value = listOf(restoredExpense) + _expenses.value
+            storage.saveExpenses(_expenses.value)
+            syncDocument("expenses", restoredExpense.id, restoredExpense)
+            appendAuditLog(
+                AuditActionType.CREATE,
+                AppModule.EXPENSES,
+                restoredExpense.id,
+                "Undo Delete • ${restoredExpense.voucherNumber}",
+                updatedValue = "Rs. ${restoredExpense.amount.toInt()}"
+            )
+            true
+        }
+    }
+
+    fun restoreDeletedPayment(payment: Payment): Boolean = synchronized(mutationLock) {
+        if (_payments.value.any { it.id == payment.id }) return@synchronized false
+        withSyncAction("Undo Delete Payment ${payment.receiptNumber}") {
+            val totalSettlement = payment.amount + payment.discount
+            val customer = getCustomerById(payment.customerId)
+            var updatedCustSnapshot: Customer? = null
+            if (customer != null) {
+                val updatedCust = customer.copy(currentBalance = customer.currentBalance - totalSettlement)
+                updatedCustSnapshot = updatedCust
+                applyCustomerDeltaLocalAndCloud(
+                    updatedCust,
+                    mapOf("currentBalance" to -totalSettlement)
+                )
+            }
+            val touchedDeliveryIds = mutableSetOf<String>()
+            payment.allocations.forEach { alloc ->
+                val inv = _invoices.value.find { it.id == alloc.invoiceId }
+                if (inv != null) {
+                    val newPaid = (inv.paidAmount + alloc.allocatedAmount).coerceAtLeast(0.0)
+                    val newBal = (inv.totalAmount - newPaid).coerceAtLeast(0.0)
+                    val newStatus = when {
+                        newBal <= 0.01 -> InvoiceStatus.PAID
+                        newPaid > 0.01 -> InvoiceStatus.PARTIALLY_PAID
+                        else -> InvoiceStatus.UNPAID
+                    }
+                    updateInvoice(inv.copy(paidAmount = newPaid, balanceDue = newBal, status = newStatus))
+                }
+                _deliveries.value = _deliveries.value.map { del ->
+                    val matchesDel = (del.invoiceId.isNotBlank() && del.invoiceId == alloc.invoiceId) ||
+                        del.id == alloc.invoiceId ||
+                        "inv_${del.id}" == alloc.invoiceId ||
+                        (inv != null && del.id == inv.deliveryId)
+                    if (matchesDel) {
+                        touchedDeliveryIds.add(del.id)
+                        val newDelPaid = (del.paymentCollected + alloc.allocatedAmount).coerceAtLeast(0.0)
+                        val baseMode = if (payment.paymentMethod.isCash) "Cash" else "Online"
+                        val newMethod = when {
+                            newDelPaid <= 0.01 -> "Unpaid"
+                            newDelPaid + 0.01 >= del.totalAmount -> baseMode
+                            else -> "Partial ($baseMode)"
+                        }
+                        del.copy(paymentCollected = newDelPaid, paymentMethod = newMethod)
+                    } else del
+                }
+            }
+            if (touchedDeliveryIds.isNotEmpty()) {
+                storage.saveDeliveries(_deliveries.value)
+                _deliveries.value.filter { it.id in touchedDeliveryIds }.forEach { del ->
+                    syncDocument("deliveries", del.id, del)
+                }
+            }
+            _payments.value = (listOf(payment) + _payments.value)
+                .sortedWith(compareByDescending<Payment> { it.date }.thenByDescending { it.createdAt })
+            storage.savePayments(_payments.value)
+            syncDocument("payments", payment.id, payment)
+            recalculateCashClosingsFromDateLocked(payment.date)
+
+            val updatedDeliveriesSnapshot = _deliveries.value.filter { it.id in touchedDeliveryIds }
+            scope.launch {
+                try {
+                    updatedDeliveriesSnapshot.forEach { del ->
+                        deliveryDao.updateDeliveryPayment(del.id, del.paymentCollected, del.paymentMethod)
+                    }
+                    updatedCustSnapshot?.let {
+                        customerBalanceDao.upsertCustomerBalance(RoomDataMapper.customerToBalanceEntity(it))
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            appendAuditLog(
+                AuditActionType.CREATE,
+                AppModule.PAYMENTS_BALANCES,
+                payment.id,
+                "Undo Delete • ${payment.receiptNumber}",
+                updatedValue = "Rs. ${payment.amount.toInt()}"
+            )
+            true
+        }
+    }
+
+    // =========================================================================
+    // MONTH-VS-MONTH GROWTH COMPARISON (For Daily Share Report)
+    // =========================================================================
+
+    data class MonthVsMonthGrowthComparison(
+        val currentMonthLabel: String,
+        val previousMonthLabel: String,
+        val currentMonthSales: Double,
+        val previousMonthSales: Double,
+        val salesDiffAmount: Double,
+        val salesChangePercent: Double?,
+        val topAreaName: String,
+        val topAreaProfit: Double,
+        val topAreaSales: Double,
+        val topAreaPrevSales: Double,
+        val topSpikeExpenseCategory: String,
+        val spikeCurrentAmount: Double,
+        val spikePreviousAmount: Double,
+        val spikeDiffAmount: Double,
+        val spikePercent: Double?
+    )
+
+    fun getMonthVsMonthGrowthComparison(
+        referenceDate: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    ): MonthVsMonthGrowthComparison {
+        val parts = referenceDate.split("-")
+        val refYr = parts.getOrNull(0)?.toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+        val refMo = (parts.getOrNull(1)?.toIntOrNull() ?: (Calendar.getInstance().get(Calendar.MONTH) + 1)).coerceIn(1, 12)
+
+        val curCal = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.YEAR, refYr)
+            set(Calendar.MONTH, refMo - 1)
+        }
+        val prevCal = (curCal.clone() as Calendar).apply { add(Calendar.MONTH, -1) }
+        val ymFmt = SimpleDateFormat("yyyy-MM", Locale.US)
+        val labelFmt = SimpleDateFormat("MMM yyyy", Locale.US)
+
+        val curYM = ymFmt.format(curCal.time)
+        val prevYM = ymFmt.format(prevCal.time)
+        val curLabel = labelFmt.format(curCal.time)
+        val prevLabel = labelFmt.format(prevCal.time)
+
+        val activeDels = _deliveries.value.filter { it.status != DeliveryStatus.CANCELLED }
+        val curDels = activeDels.filter { it.date.startsWith(curYM) }
+        val prevDels = activeDels.filter { it.date.startsWith(prevYM) }
+
+        val curSales = curDels.sumOf { it.totalAmount }
+        val prevSales = prevDels.sumOf { it.totalAmount }
+        val salesDiff = curSales - prevSales
+        val salesPct = if (prevSales > 0.01) (salesDiff / prevSales) * 100.0 else null
+
+        // Area-wise estimated profit (Revenue - Bottle material cost)
+        val customerAreaById = _customers.value.associate { it.id to it.area.trim().ifBlank { "General Area" } }
+        val bottleSizesById = _bottleSizes.value.associateBy { it.id }
+        val costingsList = _bottleCostings.value
+
+        fun deliveryBottleCost(d: Delivery): Double {
+            return d.items.sumOf { item ->
+                val packingType = resolveItemPackingType(item)
+                val size = bottleSizesById[item.bottleSizeId]
+                val isMultiUse = size?.let {
+                    it.usageType == BottleUsageType.MULTIPLE_TIME || it.isReturnableBottle
+                } ?: false
+                val matchedCosting = costingsList.find {
+                    it.bottleSizeId == item.bottleSizeId && it.packingType == packingType
+                } ?: costingsList.find { it.bottleSizeId == item.bottleSizeId }
+                val unitCost = when {
+                    matchedCosting != null && (matchedCosting.usesDetailedCosting || matchedCosting.confirmedPacketCost > 0.0) ->
+                        matchedCosting.effectiveUnitCostForPnl(isMultiUse)
+                    matchedCosting != null -> {
+                        val purchase = if (isMultiUse) 0.0 else matchedCosting.bottlePurchaseRate
+                        purchase + matchedCosting.fillingRate + matchedCosting.packingRate + matchedCosting.extraComponentCost
+                    }
+                    else -> size?.refillCost ?: 0.0
+                }
+                unitCost * item.quantity
+            }
+        }
+
+        val curAreaSales = mutableMapOf<String, Double>()
+        val curAreaProfit = mutableMapOf<String, Double>()
+        curDels.forEach { d ->
+            val area = customerAreaById[d.customerId] ?: "General Area"
+            curAreaSales[area] = (curAreaSales[area] ?: 0.0) + d.totalAmount
+            curAreaProfit[area] = (curAreaProfit[area] ?: 0.0) + (d.totalAmount - deliveryBottleCost(d))
+        }
+        val prevAreaSales = mutableMapOf<String, Double>()
+        prevDels.forEach { d ->
+            val area = customerAreaById[d.customerId] ?: "General Area"
+            prevAreaSales[area] = (prevAreaSales[area] ?: 0.0) + d.totalAmount
+        }
+        val bestAreaEntry = curAreaProfit.maxByOrNull { it.value }
+        val topAreaName = bestAreaEntry?.key ?: "N/A"
+        val topAreaProfit = bestAreaEntry?.value ?: 0.0
+        val topAreaSales = curAreaSales[topAreaName] ?: 0.0
+        val topAreaPrevSales = prevAreaSales[topAreaName] ?: 0.0
+
+        // Expense category spike comparison (OPEX this month vs previous month)
+        val curExpByCat = _expenses.value
+            .filter { it.date.startsWith(curYM) && it.expenseType == ExpenseType.OPEX }
+            .groupBy { it.categoryName.trim().ifBlank { "Other" } }
+            .mapValues { (_, list) -> list.sumOf { it.amount } }
+        val prevExpByCat = _expenses.value
+            .filter { it.date.startsWith(prevYM) && it.expenseType == ExpenseType.OPEX }
+            .groupBy { it.categoryName.trim().ifBlank { "Other" } }
+            .mapValues { (_, list) -> list.sumOf { it.amount } }
+
+        val allCats = (curExpByCat.keys + prevExpByCat.keys).distinct()
+        var spikeCat = "None"
+        var spikeCur = 0.0
+        var spikePrev = 0.0
+        var maxIncrease = 0.0
+        allCats.forEach { cat ->
+            val c = curExpByCat[cat] ?: 0.0
+            val p = prevExpByCat[cat] ?: 0.0
+            val diff = c - p
+            if (diff > maxIncrease) {
+                maxIncrease = diff
+                spikeCat = cat
+                spikeCur = c
+                spikePrev = p
+            }
+        }
+        val spikePct = if (spikePrev > 0.01) ((spikeCur - spikePrev) / spikePrev) * 100.0 else null
+
+        return MonthVsMonthGrowthComparison(
+            currentMonthLabel = curLabel,
+            previousMonthLabel = prevLabel,
+            currentMonthSales = curSales,
+            previousMonthSales = prevSales,
+            salesDiffAmount = salesDiff,
+            salesChangePercent = salesPct,
+            topAreaName = topAreaName,
+            topAreaProfit = topAreaProfit,
+            topAreaSales = topAreaSales,
+            topAreaPrevSales = topAreaPrevSales,
+            topSpikeExpenseCategory = spikeCat,
+            spikeCurrentAmount = spikeCur,
+            spikePreviousAmount = spikePrev,
+            spikeDiffAmount = maxIncrease,
+            spikePercent = spikePct
+        )
+    }
+
     /**
      * Safely removes duplicate payments in one atomic transaction while preserving the 1 real payment,
      * ensuring the kept payment is properly allocated against the customer's unpaid delivery/invoice,
@@ -9853,7 +10373,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                                 if (prev != null && prev.viewedBy.isNotEmpty()) {
                                     pay.copy(viewedBy = mergeViewEntries(prev.viewedBy, pay.viewedBy))
                                 } else pay
-                            }
+                            }.sortedWith(compareByDescending<Payment> { it.date }.thenByDescending { it.createdAt })
                             _payments.value = mergedPays
                             storage.savePayments(mergedPays)
                         },

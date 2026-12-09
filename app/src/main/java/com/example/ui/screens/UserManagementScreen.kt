@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -37,6 +38,7 @@ import com.example.model.UserRole
 import com.example.ui.components.MobileFormDialog
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.*
+import com.example.util.AppHaptics
 import com.example.viewmodel.WaterPlantViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -45,6 +47,7 @@ fun UserManagementScreen(
     viewModel: WaterPlantViewModel
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val currentUser by viewModel.currentUser.collectAsState()
     val userAccounts by viewModel.userAccounts.collectAsState()
     val passwordResetRequests by viewModel.passwordResetRequests.collectAsState()
@@ -56,6 +59,7 @@ fun UserManagementScreen(
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var showChangeOwnPwdDialog by remember { mutableStateOf(false) }
+    var selectedAccountForDetail by remember { mutableStateOf<UserAccount?>(null) }
     var accountToEdit by remember { mutableStateOf<UserAccount?>(null) }
     var accountToChangePassword by remember { mutableStateOf<UserAccount?>(null) }
     var accountToDelete by remember { mutableStateOf<UserAccount?>(null) }
@@ -305,262 +309,303 @@ fun UserManagementScreen(
             }
         }
 
-        // Staff Cards
-        items(userAccounts, key = { it.id }) { acc ->
-            val isProtectedAdmin = acc.isSuperAdmin ||
-                acc.id == "user_admin_01" ||
-                acc.username.equals("admin", ignoreCase = true)
-            val isPrimaryOrSelf = isProtectedAdmin || acc.id == currentUser.id
-
+        // Clean Structured User Table (S# | Initial | Name + Email | Role | Status | Action)
+        item {
             Card(
                 shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (acc.active) Color.White else Color(0xFFF8FAFC)
-                ),
-                border = if (!acc.active) BorderStroke(1.dp, ErrorRed.copy(alpha = 0.25f)) else null,
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.dp, BorderLight),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("users_table_card")
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Table Header Bar
+                    Surface(
+                        color = WaterNavyPrimary.copy(alpha = 0.07f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            !acc.active -> ErrorRedLight
-                                            acc.role == UserRole.ADMIN -> WaterSkyLight
-                                            acc.role == UserRole.INCHARGE -> WaterCyanBright.copy(alpha = 0.15f)
-                                            else -> Color(0xFFE3F2FD)
-                                        }
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = when (acc.role) {
-                                        UserRole.ADMIN -> Icons.Default.AdminPanelSettings
-                                        UserRole.INCHARGE -> Icons.Default.Engineering
-                                        UserRole.VIEW_ONLY -> Icons.Default.Visibility
-                                    },
-                                    contentDescription = null,
-                                    tint = if (!acc.active) ErrorRed else when (acc.role) {
-                                        UserRole.ADMIN -> WaterNavyPrimary
-                                        UserRole.INCHARGE -> WaterBlueMedium
-                                        UserRole.VIEW_ONLY -> Color(0xFF1976D2)
-                                    },
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(10.dp))
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = acc.name,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 12.sp,
-                                        color = if (acc.active) WaterNavyDark else TextSecondaryDark,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    StatusBadge(
-                                        text = if (acc.active) "Active" else "Inactive",
-                                        backgroundColor = if (acc.active) SuccessGreenLight else ErrorRedLight,
-                                        textColor = if (acc.active) SuccessGreen else ErrorRed
-                                    )
-                                    if (isProtectedAdmin) {
-                                        StatusBadge(
-                                            text = "Super Admin",
-                                            backgroundColor = WaterSkyLight,
-                                            textColor = WaterNavyPrimary
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = "ID: @${acc.username} • ${acc.role.displayName}",
-                                    fontSize = 10.5.sp,
-                                    color = TextPrimaryDark,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Phone: ${if (acc.phone.isNotEmpty()) acc.phone else "Not set"} • Modules: ${PermissionDefaults.normalizePermissions(acc.permissions, acc.role, acc.isSuperAdmin).size}",
-                                    fontSize = 9.5.sp,
-                                    color = TextSecondaryDark
-                                )
-                                Text(
-                                    text = if (acc.googleEmail.isNotBlank()) "Sync Gmail: ${acc.googleEmail}" else "Direct Staff ID Login (No Gmail needed)",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = WaterBlueMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val effPerms = PermissionDefaults.normalizePermissions(acc.permissions, acc.role, acc.isSuperAdmin)
-                                val allowRates = acc.isSuperAdmin || PermissionAction.EDIT.name in effPerms[AppModule.CUSTOMER_RATES.name].orEmpty()
-                                val allowAddStock = acc.isSuperAdmin || PermissionAction.ADD.name in effPerms[AppModule.BOTTLE_STOCK.name].orEmpty()
-                                val allowNewItems = acc.isSuperAdmin || PermissionAction.ADD.name in effPerms[AppModule.NEW_ITEMS.name].orEmpty()
-                                Row(
-                                    modifier = Modifier.padding(top = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    StatusBadge(
-                                        text = if (allowRates) "Rates ✓" else "Rates ✕",
-                                        backgroundColor = if (allowRates) SuccessGreenLight else ErrorRedLight,
-                                        textColor = if (allowRates) SuccessGreen else ErrorRed
-                                    )
-                                    StatusBadge(
-                                        text = if (allowAddStock) "Stock ✓" else "Stock ✕",
-                                        backgroundColor = if (allowAddStock) SuccessGreenLight else ErrorRedLight,
-                                        textColor = if (allowAddStock) SuccessGreen else ErrorRed
-                                    )
-                                    StatusBadge(
-                                        text = if (allowNewItems) "New Items ✓" else "New Items ✕",
-                                        backgroundColor = if (allowNewItems) SuccessGreenLight else ErrorRedLight,
-                                        textColor = if (allowNewItems) SuccessGreen else ErrorRed
-                                    )
-                                }
-                                if (acc.restrictToOwnDataOnly || acc.restrictToTodayOnly) {
-                                    Row(
-                                        modifier = Modifier.padding(top = 3.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        if (acc.restrictToOwnDataOnly) {
-                                            StatusBadge(
-                                                text = "Own Data Only",
-                                                backgroundColor = WarningOrangeLight,
-                                                textColor = WarningOrange
-                                            )
-                                        }
-                                        if (acc.restrictToTodayOnly) {
-                                            StatusBadge(
-                                                text = "Today Only",
-                                                backgroundColor = WarningOrangeLight,
-                                                textColor = WarningOrange
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            Text(
+                                text = "S#",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WaterNavyPrimary,
+                                modifier = Modifier.width(24.dp)
+                            )
+                            Text(
+                                text = "User & Email",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WaterNavyPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Role",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WaterNavyPrimary,
+                                modifier = Modifier.width(64.dp)
+                            )
+                            Text(
+                                text = "Status",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WaterNavyPrimary,
+                                modifier = Modifier.width(52.dp)
+                            )
+                            Spacer(modifier = Modifier.width(28.dp))
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
                     HorizontalDivider(color = BorderLight)
-                    Spacer(modifier = Modifier.height(8.dp))
 
-                    // Action Row: Edit, Change Password, Active/Inactive Toggle, Delete User
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { accountToEdit = acc },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(WaterSkyLight)
-                                .testTag("edit_user_btn_${acc.username}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit Staff",
-                                tint = WaterNavyPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                    userAccounts.forEachIndexed { index, acc ->
+                        val isProtectedAdmin = acc.isSuperAdmin ||
+                            acc.id == "user_admin_01" ||
+                            acc.username.equals("admin", ignoreCase = true)
+                        val isPrimaryOrSelf = isProtectedAdmin || acc.id == currentUser.id
+                        var showRowMenu by remember(acc.id) { mutableStateOf(false) }
+
+                        val initialLetter = acc.name.trim().firstOrNull()?.uppercaseChar()?.toString()
+                            ?: acc.username.trim().firstOrNull()?.uppercaseChar()?.toString()
+                            ?: "U"
+                        val circleBg = when {
+                            !acc.active -> ErrorRedLight
+                            isProtectedAdmin || acc.role == UserRole.ADMIN -> Color(0xFFE0F2FE)
+                            acc.role == UserRole.INCHARGE -> Color(0xFFDCFCE7)
+                            else -> Color(0xFFEDE9FE)
+                        }
+                        val circleFg = when {
+                            !acc.active -> ErrorRed
+                            isProtectedAdmin || acc.role == UserRole.ADMIN -> WaterNavyPrimary
+                            acc.role == UserRole.INCHARGE -> SuccessGreen
+                            else -> Color(0xFF5B21B6)
+                        }
+                        val shortRole = when {
+                            isProtectedAdmin -> "S.Admin"
+                            acc.role == UserRole.ADMIN -> "Admin"
+                            acc.role == UserRole.INCHARGE -> "Supervisor"
+                            else -> "Viewer"
                         }
 
-                        OutlinedButton(
-                            onClick = { accountToChangePassword = acc },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = WaterNavyPrimary),
-                            border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.35f)),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        Row(
                             modifier = Modifier
-                                .weight(1.1f)
-                                .height(36.dp)
-                                .testTag("reset_password_btn_${acc.username}")
+                                .fillMaxWidth()
+                                .background(if (acc.active) Color.White else Color(0xFFFEF2F2).copy(alpha = 0.35f))
+                                .clickable { selectedAccountForDetail = acc }
+                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                .testTag("user_row_${acc.username}"),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.LockReset, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
+                            // 1. S#
                             Text(
-                                text = "Password",
+                                text = "${index + 1}",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
+                                color = TextSecondaryDark,
+                                modifier = Modifier.width(22.dp)
                             )
-                        }
 
-                        FilledTonalButton(
-                            enabled = !isPrimaryOrSelf,
-                            onClick = {
-                                viewModel.toggleUserAccountActive(acc.id) { _, msg ->
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            // 2. Small Initial Circle (First letter of user's name — no photo)
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(circleBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = initialLetter,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = circleFg
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            // 3. Name with Email neatly stacked directly underneath
+                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                Text(
+                                    text = acc.name,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (acc.active) WaterNavyDark else TextSecondaryDark,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = acc.googleEmail.ifBlank { "@${acc.username}" },
+                                    fontSize = 9.sp,
+                                    color = TextSecondaryDark,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            // 4. Role Badge
+                            Box(modifier = Modifier.width(64.dp), contentAlignment = Alignment.CenterStart) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = circleBg
+                                ) {
+                                    Text(
+                                        text = shortRole,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = circleFg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
+                                    )
                                 }
-                            },
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = if (acc.active) WarningOrangeLight else SuccessGreenLight,
-                                contentColor = if (acc.active) WarningOrange else SuccessGreen
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(36.dp)
-                                .testTag("toggle_active_btn_${acc.username}")
-                        ) {
-                            Icon(
-                                imageVector = if (acc.active) Icons.Default.PauseCircle else Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (acc.active) "Deactivate" else "Activate",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            }
+
+                            // 5. Status Pill
+                            Box(modifier = Modifier.width(52.dp), contentAlignment = Alignment.CenterStart) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (acc.active) SuccessGreenLight else ErrorRedLight
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(if (acc.active) SuccessGreen else ErrorRed)
+                                        )
+                                        Text(
+                                            text = if (acc.active) "Active" else "Off",
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (acc.active) SuccessGreen else ErrorRed,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 6. Action Menu Icon Button
+                            Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterEnd) {
+                                IconButton(
+                                    onClick = { showRowMenu = true },
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .testTag("user_action_btn_${acc.username}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "User Actions",
+                                        tint = WaterNavyPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showRowMenu,
+                                    onDismissRequest = { showRowMenu = false },
+                                    containerColor = Color.White
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Details & Rights", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(16.dp)) },
+                                        onClick = {
+                                            showRowMenu = false
+                                            selectedAccountForDetail = acc
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Change Password", fontSize = 11.sp, color = TextPrimaryDark) },
+                                        leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null, tint = WaterBlueDeep, modifier = Modifier.size(16.dp)) },
+                                        onClick = {
+                                            showRowMenu = false
+                                            accountToChangePassword = acc
+                                        }
+                                    )
+                                    if (!isPrimaryOrSelf) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (acc.active) "Mark Inactive" else "Mark Active",
+                                                    fontSize = 11.sp,
+                                                    color = if (acc.active) WarningOrange else SuccessGreen,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (acc.active) Icons.Default.PauseCircle else Icons.Default.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = if (acc.active) WarningOrange else SuccessGreen,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                showRowMenu = false
+                                                viewModel.toggleUserAccountActive(acc.id) { _, msg ->
+                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Delete User", fontSize = 11.sp, color = ErrorRed, fontWeight = FontWeight.Bold) },
+                                            leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(16.dp)) },
+                                            onClick = {
+                                                showRowMenu = false
+                                                accountToDelete = acc
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
 
-                        IconButton(
-                            enabled = !isPrimaryOrSelf,
-                            onClick = { accountToDelete = acc },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (!isPrimaryOrSelf) ErrorRedLight else Color(0xFFF1F5F9))
-                                .testTag("delete_user_btn_${acc.username}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Delete User",
-                                tint = if (!isPrimaryOrSelf) ErrorRed else TextMuted,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        if (index < userAccounts.lastIndex) {
+                            HorizontalDivider(color = BorderLight.copy(alpha = 0.65f), thickness = 0.6.dp)
                         }
                     }
                 }
             }
         }
+    }
+
+    // 0. Modern User Detail & Rights Dialog (opened when clicking any user row)
+    selectedAccountForDetail?.let { clickedAcc ->
+        val liveAcc = userAccounts.find { it.id == clickedAcc.id } ?: clickedAcc
+        UserDetailRightsDialog(
+            account = liveAcc,
+            currentUser = currentUser,
+            plantBranches = plantBranches,
+            activePlantId = activePlantId,
+            onDismiss = { selectedAccountForDetail = null },
+            onSaveAccount = { updated ->
+                AppHaptics.performSave(view)
+                viewModel.updateUserAccount(updated)
+                Toast.makeText(context, "Rights & details updated for ${updated.name}", Toast.LENGTH_SHORT).show()
+            },
+            onChangePassword = { acc ->
+                accountToChangePassword = acc
+            },
+            onToggleActive = { acc ->
+                viewModel.toggleUserAccountActive(acc.id) { _, msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onRequestDelete = { acc ->
+                selectedAccountForDetail = null
+                accountToDelete = acc
+            }
+        )
     }
 
     // 1. Create Staff Account Dialog
@@ -914,6 +959,7 @@ fun UserManagementScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        AppHaptics.performDelete(view)
                         viewModel.deleteUserAccount(targetAcc.id) { _, msg ->
                             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }

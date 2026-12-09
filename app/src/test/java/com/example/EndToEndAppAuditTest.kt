@@ -897,7 +897,250 @@ class EndToEndAppAuditTest {
             viewModel.findDuplicatePaymentClusters().none { it.customerId == shahidId }
         )
     }
+
+    @Test
+    fun testCostingIncludesDailyFuelCostAndProratedMidMonthStaffSalary() {
+        // Clear existing workers so costing salary assertions are exact
+        repository.plantWorkers.value.forEach { repository.deletePlantWorker(it.id) }
+
+        val workerId = "worker_mid_month_test"
+        val (added, msg) = repository.addPlantWorker(
+            PlantWorker(
+                id = workerId,
+                name = "Imran MidMonth",
+                designation = "Delivery Driver",
+                phone = "03001122334",
+                monthlySalary = 10000.0,
+                joiningDate = "2026-11-15",
+                active = true
+            )
+        )
+        assertTrue("Worker should be added: $msg", added)
+
+        // 1. Oct 2026 (before joining): worker still visible in summary, but payable = Rs. 0
+        val octSummary = repository.getWorkerMonthlySalarySummary(workerId, "2026-10")
+        assertTrue("Worker must be flagged joinedAfterMonth for Oct 2026", octSummary.joinedAfterMonth)
+        assertEquals(0.0, octSummary.payableSalaryForMonth, 0.01)
+        assertEquals(0, octSummary.workingDaysInMonth)
+        val octCosting = repository.getCostingProfitLossReport(CostingReportPeriod.MONTHLY, "2026-10-20")
+        assertEquals("Oct 2026 costing must not count new worker salary", 0.0, octCosting.allocatedStaffSalaryCost, 0.01)
+
+        // 2. Nov 2026 (30 days, joined 15th -> 16 working days: 15..30 inclusive)
+        val expectedNovSalary = 10000.0 * 16.0 / 30.0
+        val novSummary = repository.getWorkerMonthlySalarySummary(workerId, "2026-11")
+        assertFalse(novSummary.joinedAfterMonth)
+        assertEquals(16, novSummary.workingDaysInMonth)
+        assertEquals(30, novSummary.totalDaysInMonth)
+        assertEquals(expectedNovSalary, novSummary.payableSalaryForMonth, 0.05)
+
+        val novMonthlyCosting = repository.getCostingProfitLossReport(CostingReportPeriod.MONTHLY, "2026-11-20")
+        assertEquals("Nov 2026 monthly costing must use prorated 16/30 salary", expectedNovSalary, novMonthlyCosting.allocatedStaffSalaryCost, 0.05)
+
+        // Daily costing on Nov 14 (before joining) = 0; on Nov 15 (joining day) = 10000 / 30
+        val nov14Costing = repository.getCostingProfitLossReport(CostingReportPeriod.DAILY, "2026-11-14")
+        assertEquals(0.0, nov14Costing.allocatedStaffSalaryCost, 0.01)
+        val nov15Costing = repository.getCostingProfitLossReport(CostingReportPeriod.DAILY, "2026-11-15")
+        assertEquals(10000.0 / 30.0, nov15Costing.allocatedStaffSalaryCost, 0.05)
+
+        // 3. Dec 2026 (full month) -> full Rs. 10,000
+        val decSummary = repository.getWorkerMonthlySalarySummary(workerId, "2026-12")
+        assertEquals(10000.0, decSummary.payableSalaryForMonth, 0.01)
+        assertEquals(31, decSummary.workingDaysInMonth)
+
+        // 4. Daily Fuel Cost deducted in Costing P&L
+        val fuelDay = "2026-11-20"
+        val beforeFuelReport = repository.getCostingProfitLossReport(CostingReportPeriod.DAILY, fuelDay)
+        repository.addExpense(
+            categoryId = "cat_fuel",
+            categoryName = "Fuel",
+            description = "Van petrol morning",
+            amount = 650.0,
+            method = PaymentMethod.CASH,
+            payee = "PSO",
+            notes = "",
+            type = ExpenseType.OPEX,
+            expenseDate = fuelDay
+        )
+        val afterFuelReport = repository.getCostingProfitLossReport(CostingReportPeriod.DAILY, fuelDay)
+        assertEquals(beforeFuelReport.dailyFuelCost + 650.0, afterFuelReport.dailyFuelCost, 0.01)
+        assertEquals(beforeFuelReport.totalCost + 650.0, afterFuelReport.totalCost, 0.01)
+        assertEquals(beforeFuelReport.netProfitOrLoss - 650.0, afterFuelReport.netProfitOrLoss, 0.01)
+    }
+
+    @Test
+    fun testPreviousMonthStaffSalaryPaymentCreditsTargetMonth() {
+        val workerId = "worker_prev_month_sal"
+        repository.addPlantWorker(
+            PlantWorker(
+                id = workerId,
+                name = "Kamran PrevMonth",
+                designation = "Plant Operator",
+                phone = "03009988112",
+                monthlySalary = 12000.0,
+                joiningDate = "2026-09-01",
+                active = true
+            )
+        )
+
+        // Pay Oct 2026 salary on Nov 05, 2026
+        viewModel.addExpense(
+            categoryId = "cat_salary",
+            categoryName = "Staff Salary",
+            description = "Oct 2026 Salary - Kamran PrevMonth",
+            amount = 12000.0,
+            method = PaymentMethod.CASH,
+            payee = "Kamran PrevMonth",
+            notes = "Paid in Nov for Oct",
+            type = ExpenseType.OPEX,
+            expenseDate = "2026-11-05",
+            paymentSource = PaymentSource.PAY_FROM_SALE,
+            staffMemberId = workerId,
+            staffMemberName = "Kamran PrevMonth",
+            salaryMonth = "2026-10"
+        )
+
+        val octSummary = repository.getWorkerMonthlySalarySummary(workerId, "2026-10")
+        assertEquals(12000.0, octSummary.paidOrAdvanceThisMonth, 0.01)
+        assertEquals(0.0, octSummary.remainingSalary, 0.01)
+
+        val novSummary = repository.getWorkerMonthlySalarySummary(workerId, "2026-11")
+        assertEquals("Nov 2026 must remain unpaid when salaryMonth was 2026-10", 0.0, novSummary.paidOrAdvanceThisMonth, 0.01)
+        assertEquals(12000.0, novSummary.remainingSalary, 0.01)
+    }
+
+    @Test
+    fun testFiveSecondUndoRestoresDeletedExpensePaymentAndDelivery() {
+        val testDate = "2026-12-08"
+        val custId = repository.addCustomer(
+            Customer(name = "Undo Safety Client", phone = "03005544332", area = "Model Town", currentBalance = 0.0)
+        )
+
+        // 1. Delete & Undo Expense
+        val expVoucher = repository.addExpense(
+            categoryId = "cat_fuel",
+            categoryName = "Fuel",
+            description = "Undo Fuel Test",
+            amount = 750.0,
+            method = PaymentMethod.CASH,
+            payee = "Shell",
+            notes = "",
+            expenseDate = testDate
+        )
+        val exp = repository.expenses.value.first { it.voucherNumber == expVoucher }
+        viewModel.deleteExpense(exp.id)
+        assertNull(repository.expenses.value.find { it.id == exp.id })
+        assertNotNull("Undo banner must be offered after deleteExpense", viewModel.pendingUndoAction.value)
+        assertTrue(viewModel.performUndo())
+        assertNotNull("Expense must be restored after Undo", repository.expenses.value.find { it.id == exp.id })
+
+        // 2. Delete & Undo Delivery
+        val delNum = repository.recordDelivery(
+            customerId = custId,
+            items = listOf(DeliveryItem("size_19l", "19L", quantity = 4, emptyCollected = 4, unitPrice = 100.0, lineTotal = 400.0)),
+            assignedStaffName = "Admin",
+            notes = "Undo delivery",
+            immediatePaymentAmount = 0.0,
+            deliveryDate = testDate
+        )
+        val del = repository.deliveries.value.first { it.deliveryNumber == delNum }
+        assertEquals(400.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+        viewModel.deleteDelivery(del.id)
+        assertNull(repository.deliveries.value.find { it.id == del.id })
+        assertEquals(0.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+        assertNotNull("Undo banner must be offered after deleteDelivery", viewModel.pendingUndoAction.value)
+        assertTrue(viewModel.performUndo())
+        assertNotNull("Delivery must be restored after Undo", repository.deliveries.value.find { it.id == del.id })
+        assertEquals(400.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+
+        // 3. Delete & Undo Payment
+        val pay = repository.recordPayment(
+            customerId = custId,
+            amount = 300.0,
+            method = PaymentMethod.CASH,
+            notes = "Undo payment",
+            paymentDate = testDate
+        )
+        assertEquals(100.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+        viewModel.deletePayment(pay.id)
+        assertNull(repository.payments.value.find { it.id == pay.id })
+        assertEquals(400.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+        assertNotNull("Undo banner must be offered after deletePayment", viewModel.pendingUndoAction.value)
+        assertTrue(viewModel.performUndo())
+        assertNotNull("Payment must be restored after Undo", repository.payments.value.find { it.id == pay.id })
+        assertEquals(100.0, repository.getCustomerById(custId)!!.currentBalance, 0.01)
+    }
+
+    @Test
+    fun testMonthVsMonthGrowthComparisonAndDailyReportBlock() {
+        val cGulberg = repository.addCustomer(Customer(name = "Gulberg Tower", phone = "03001112223", area = "Gulberg"))
+        val cDha = repository.addCustomer(Customer(name = "DHA Office", phone = "03001112224", area = "DHA"))
+
+        // Previous month (2026-10): Rs. 2,000 sales, Rs. 500 Fuel
+        repository.recordDelivery(
+            customerId = cDha,
+            items = listOf(DeliveryItem("size_19l", "19L", quantity = 20, emptyCollected = 20, unitPrice = 100.0, lineTotal = 2000.0)),
+            assignedStaffName = "Admin",
+            notes = "",
+            deliveryDate = "2026-10-15"
+        )
+        repository.addExpense(
+            categoryId = "cat_fuel",
+            categoryName = "Fuel",
+            description = "Oct Fuel",
+            amount = 500.0,
+            method = PaymentMethod.CASH,
+            payee = "Pump",
+            notes = "",
+            type = ExpenseType.OPEX,
+            expenseDate = "2026-10-15"
+        )
+
+        // Current month (2026-11): Rs. 5,000 in Gulberg + Rs. 1,000 in DHA; Rs. 2,000 Fuel (spike +1,500)
+        repository.recordDelivery(
+            customerId = cGulberg,
+            items = listOf(DeliveryItem("size_19l", "19L", quantity = 50, emptyCollected = 50, unitPrice = 100.0, lineTotal = 5000.0)),
+            assignedStaffName = "Admin",
+            notes = "",
+            deliveryDate = "2026-11-18"
+        )
+        repository.recordDelivery(
+            customerId = cDha,
+            items = listOf(DeliveryItem("size_19l", "19L", quantity = 10, emptyCollected = 10, unitPrice = 100.0, lineTotal = 1000.0)),
+            assignedStaffName = "Admin",
+            notes = "",
+            deliveryDate = "2026-11-19"
+        )
+        repository.addExpense(
+            categoryId = "cat_fuel",
+            categoryName = "Fuel",
+            description = "Nov Fuel Spike",
+            amount = 2000.0,
+            method = PaymentMethod.CASH,
+            payee = "Pump",
+            notes = "",
+            type = ExpenseType.OPEX,
+            expenseDate = "2026-11-19"
+        )
+
+        val growth = viewModel.getMonthVsMonthGrowthReport("2026-11-20")
+        assertTrue("Current month sales must exceed previous month", growth.salesDiffAmount > 0.0)
+        assertEquals("Gulberg", growth.topAreaName)
+        assertEquals("Fuel", growth.topSpikeExpenseCategory)
+        assertEquals(1500.0, growth.spikeDiffAmount, 0.01)
+
+        val formattedBlock = viewModel.formatMonthVsMonthGrowthBlock("2026-11-20")
+        assertTrue(formattedBlock.contains("MONTH-VS-MONTH GROWTH COMPARISON"))
+        assertTrue(formattedBlock.contains("Gulberg"))
+        assertTrue(formattedBlock.contains("Fuel"))
+
+        val dailySummary = viewModel.generateDailyReportSummary()
+        assertTrue(
+            "Daily share report must include Month-vs-Month Growth Comparison section",
+            dailySummary.contains("MONTH-VS-MONTH GROWTH COMPARISON")
+        )
+    }
 }
+
 
 
 

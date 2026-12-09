@@ -328,9 +328,11 @@ fun CostingSubTab(
         }
     }
 
-    // Section 3: Monthly Operational Costs (6 Budget/Actual Fields) + Auto Staff Salaries
+    // Section 3: Monthly Operational Costs (6 Budget/Actual Fields) + Auto Staff Salaries (prorated by joiningDate)
     val activeWorkers = remember(plantWorkers) { plantWorkers.filter { it.active } }
-    val monthlyStaffSalaries = remember(activeWorkers) { activeWorkers.sumOf { it.monthlySalary.coerceAtLeast(0.0) } }
+    val monthlyStaffSalaries = remember(activeWorkers, selectedMonth, expenses) {
+        activeWorkers.sumOf { viewModel.getWorkerMonthlySalarySummary(it.id, selectedMonth).payableSalaryForMonth.coerceAtLeast(0.0) }
+    }
     val daysInSelectedMonth = remember(selectedMonth) {
         val parts = selectedMonth.split("-")
         val y = parts.getOrNull(0)?.toIntOrNull() ?: 2026
@@ -466,7 +468,10 @@ fun CostingSubTab(
                 },
                 report = pnlReport,
                 dailyCashSummary = dailyCashSummary,
-                dailySubmittedClosing = dailySubmittedClosing
+                dailySubmittedClosing = dailySubmittedClosing,
+                monthVsMonthGrowthBlock = remember(pnlReferenceDate, deliveries, expenses, bottleSizes) {
+                    viewModel.formatMonthVsMonthGrowthBlock(pnlReferenceDate)
+                }
             )
         }
 

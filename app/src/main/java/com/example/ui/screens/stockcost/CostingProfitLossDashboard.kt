@@ -41,6 +41,7 @@ fun CostingProfitLossDashboard(
     report: CostingProfitLossReport,
     dailyCashSummary: CashClosingSummary? = null,
     dailySubmittedClosing: CashClosing? = null,
+    monthVsMonthGrowthBlock: String = "",
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -365,7 +366,7 @@ fun CostingProfitLossDashboard(
 
                     HorizontalDivider(color = Color(0xFFE2E8F0))
 
-                    // Step 2: Allocated Staff Salaries & Monthly Operational Costs
+                    // Step 2: Allocated Staff Salaries, Monthly Operational Costs & Daily Fuel Cost
                     ReportRow(
                         label = "Auto Staff Salaries (${report.activeStaffCount} staff • Rs. ${formatPnlAmount(report.dailyStaffSalaryRate)}/d)",
                         value = "- Rs. ${formatPnlAmount(report.allocatedStaffSalaryCost)}"
@@ -373,6 +374,11 @@ fun CostingProfitLossDashboard(
                     ReportRow(
                         label = "Monthly Operational Costs (Rs. ${formatPnlAmount(report.dailyOperationalCostRate)}/d)",
                         value = "- Rs. ${formatPnlAmount(report.allocatedOperationalCost)}"
+                    )
+                    ReportRow(
+                        label = "Daily Fuel Cost (ایندھن / پیٹرول)",
+                        value = "- Rs. ${formatPnlAmount(report.dailyFuelCost)}",
+                        isAlert = report.dailyFuelCost > 0.0
                     )
 
                     // 6-Item Operational Cost Breakdown (Actual vs Budget indicator)
@@ -486,6 +492,7 @@ fun CostingProfitLossDashboard(
                         appendLine("📊 *Profit Before OpEx:* Rs. ${formatPnlAmount(report.profitBeforeOperationalCosts)}")
                         appendLine("👷 *Staff Salaries Share (${report.activeStaffCount} staff):* -Rs. ${formatPnlAmount(report.allocatedStaffSalaryCost)}")
                         appendLine("🏢 *Monthly Operational Share:* -Rs. ${formatPnlAmount(report.allocatedOperationalCost)}")
+                        appendLine("⛽ *Daily Fuel Cost:* -Rs. ${formatPnlAmount(report.dailyFuelCost)}")
                         appendLine("────────────────────────")
                         appendLine("📉 *Total Period Cost:* Rs. ${formatPnlAmount(report.totalCost)}")
                         appendLine(
@@ -513,6 +520,9 @@ fun CostingProfitLossDashboard(
                                 }
                                 appendLine("Actual Counted Cash: ${fmtCash(dailySubmittedClosing.actualClosingCash)} ($diffTag)")
                             }
+                        }
+                        if (selectedPeriod == CostingReportPeriod.DAILY && monthVsMonthGrowthBlock.isNotBlank()) {
+                            append(monthVsMonthGrowthBlock)
                         }
                     }
                     com.example.util.PdfGenerator.shareText(
