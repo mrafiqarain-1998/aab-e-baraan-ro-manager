@@ -22,6 +22,7 @@ data class UserProfile(
     val active: Boolean = true,
     val restrictToOwnDataOnly: Boolean = false,
     val restrictToTodayOnly: Boolean = false,
+    val otherUserDataActions: List<String> = emptyList(),
     val hasExplicitPermissions: Boolean = false
 )
 
@@ -45,6 +46,7 @@ data class UserAccount(
     val passwordUpdatedAtMillis: Long = 0L,
     val restrictToOwnDataOnly: Boolean = false,
     val restrictToTodayOnly: Boolean = false,
+    val otherUserDataActions: List<String> = emptyList(),
     val hasExplicitPermissions: Boolean = false
 )
 

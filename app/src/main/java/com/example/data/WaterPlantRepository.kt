@@ -985,10 +985,6 @@ class WaterPlantRepository private constructor(private val context: Context) {
         return mapOf(
             "id" to cleanUser,
             "username" to cleanUser,
-            "accountId" to acc.id,
-            "name" to acc.name,
-            "role" to acc.role.name,
-            "isSuperAdmin" to (acc.isSuperAdmin || acc.id == "user_admin_01"),
             "active" to (if (acc.isSuperAdmin || acc.id == "user_admin_01") true else acc.active),
             "credVerifier" to acc.passwordHash,
             "credSalt" to acc.passwordSalt,
@@ -1161,7 +1157,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
             "active" to if (resolvedSuperAdmin) true else acc.active,
             "createdAt" to acc.createdAt,
             "restrictToOwnDataOnly" to if (resolvedSuperAdmin || resolvedRole == UserRole.ADMIN) false else acc.restrictToOwnDataOnly,
-            "restrictToTodayOnly" to if (resolvedSuperAdmin || resolvedRole == UserRole.ADMIN) false else acc.restrictToTodayOnly
+            "restrictToTodayOnly" to if (resolvedSuperAdmin || resolvedRole == UserRole.ADMIN) false else acc.restrictToTodayOnly,
+            "otherUserDataActions" to PermissionDefaults.resolveOtherUserDataActions(
+                input = acc.otherUserDataActions,
+                restrictToOwnDataOnly = acc.restrictToOwnDataOnly,
+                role = resolvedRole,
+                isSuperAdmin = resolvedSuperAdmin
+            )
         )
     }
 
@@ -1243,7 +1245,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 createdAt = (map["createdAt"] as? Number)?.toLong() ?: System.currentTimeMillis(),
                 googleEmail = googleEmail,
                 restrictToOwnDataOnly = if (isSuper || effectiveRole == UserRole.ADMIN) false else ((map["restrictToOwnDataOnly"] as? Boolean) ?: false),
-                restrictToTodayOnly = if (isSuper || effectiveRole == UserRole.ADMIN) false else ((map["restrictToTodayOnly"] as? Boolean) ?: false)
+                restrictToTodayOnly = if (isSuper || effectiveRole == UserRole.ADMIN) false else ((map["restrictToTodayOnly"] as? Boolean) ?: false),
+                otherUserDataActions = PermissionDefaults.resolveOtherUserDataActions(
+                    input = (map["otherUserDataActions"] as? List<*>)?.mapNotNull { it?.toString() },
+                    restrictToOwnDataOnly = if (isSuper || effectiveRole == UserRole.ADMIN) false else ((map["restrictToOwnDataOnly"] as? Boolean) ?: false),
+                    role = effectiveRole,
+                    isSuperAdmin = isSuper
+                )
             )
         } catch (_: Exception) {
             null
@@ -1288,6 +1296,12 @@ class WaterPlantRepository private constructor(private val context: Context) {
             active = account.active,
             restrictToOwnDataOnly = if (isSuper || effectiveRole == UserRole.ADMIN) false else account.restrictToOwnDataOnly,
             restrictToTodayOnly = if (isSuper || effectiveRole == UserRole.ADMIN) false else account.restrictToTodayOnly,
+            otherUserDataActions = PermissionDefaults.resolveOtherUserDataActions(
+                input = account.otherUserDataActions,
+                restrictToOwnDataOnly = account.restrictToOwnDataOnly,
+                role = effectiveRole,
+                isSuperAdmin = isSuper
+            ),
             hasExplicitPermissions = isExplicit
         )
         _currentUser.value = profile
@@ -1477,14 +1491,20 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
     fun createUserAccount(account: UserAccount): String {
         if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)) return ""
+        val caller = _currentUser.value
+        val callerIsAdmin = caller.isSuperAdmin || caller.role == UserRole.ADMIN
         val cleanUser = normalizeUsername(account.username)
         val safeUserPrefix = cleanUser.replace(Regex("[^a-z0-9_\\-]"), "_").ifBlank { "user" }
         val id = if (account.id.isNotBlank()) account.id else "staff_${safeUserPrefix}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
         val uid = account.uid.ifBlank { id }
         val cleanEmail = account.googleEmail.trim().lowercase()
         val rawPassword = account.password.trim()
-        val effectiveSuperAdmin = account.isSuperAdmin || id == "user_admin_01"
-        val effectiveRole = if (effectiveSuperAdmin) UserRole.ADMIN else account.role
+        val effectiveSuperAdmin = (account.isSuperAdmin || id == "user_admin_01") && caller.isSuperAdmin
+        val effectiveRole = when {
+            effectiveSuperAdmin -> UserRole.ADMIN
+            !callerIsAdmin && account.role == UserRole.ADMIN -> return ""
+            else -> account.role
+        }
         val isExplicit = account.hasExplicitPermissions || account.permissions.isNotEmpty()
         val normalizedPerms = PermissionDefaults.normalizePermissions(
             input = account.permissions,
@@ -1507,7 +1527,15 @@ class WaterPlantRepository private constructor(private val context: Context) {
             permissions = normalizedPerms,
             hasExplicitPermissions = true,
             assignedBranchIds = branches,
-            defaultBranchId = defBranch
+            defaultBranchId = defBranch,
+            restrictToOwnDataOnly = if (effectiveSuperAdmin || effectiveRole == UserRole.ADMIN) false else account.restrictToOwnDataOnly,
+            restrictToTodayOnly = if (effectiveSuperAdmin || effectiveRole == UserRole.ADMIN) false else account.restrictToTodayOnly,
+            otherUserDataActions = PermissionDefaults.resolveOtherUserDataActions(
+                input = account.otherUserDataActions,
+                restrictToOwnDataOnly = account.restrictToOwnDataOnly,
+                role = effectiveRole,
+                isSuperAdmin = effectiveSuperAdmin
+            )
         )
         val newAcc = stampAccountWithPasswordHash(baseAcc, rawPassword)
         _userAccounts.value = _userAccounts.value.filterNot { it.id == id || normalizeUsername(it.username) == cleanUser } + newAcc
@@ -1555,8 +1583,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
     fun updateUserAccount(account: UserAccount) {
         if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)) return
+        val caller = _currentUser.value
+        val callerIsAdmin = caller.isSuperAdmin || caller.role == UserRole.ADMIN
         val existing = _userAccounts.value.find { it.id == account.id || it.uid == account.id }
         val isProtectedSuper = existing?.isSuperAdmin == true || account.id == "user_admin_01"
+        if (!caller.isSuperAdmin && (account.id == caller.id || account.uid == caller.id)) return
+        if (isProtectedSuper && !caller.isSuperAdmin) return
+        if (!callerIsAdmin && (existing?.role == UserRole.ADMIN || account.role == UserRole.ADMIN)) return
         val cleanUser = normalizeUsername(account.username)
         val cleanEmail = account.googleEmail.trim().lowercase()
         val effectiveRole = if (isProtectedSuper) UserRole.ADMIN else account.role
@@ -1591,7 +1624,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
             assignedBranchIds = branches,
             defaultBranchId = defBranch,
             restrictToOwnDataOnly = if (isProtectedSuper || effectiveRole == UserRole.ADMIN) false else account.restrictToOwnDataOnly,
-            restrictToTodayOnly = if (isProtectedSuper || effectiveRole == UserRole.ADMIN) false else account.restrictToTodayOnly
+            restrictToTodayOnly = if (isProtectedSuper || effectiveRole == UserRole.ADMIN) false else account.restrictToTodayOnly,
+            otherUserDataActions = PermissionDefaults.resolveOtherUserDataActions(
+                input = account.otherUserDataActions,
+                restrictToOwnDataOnly = account.restrictToOwnDataOnly,
+                role = effectiveRole,
+                isSuperAdmin = isProtectedSuper
+            )
         )
         val updated = if (safeRawNewPass.isNotEmpty()) {
             stampAccountWithPasswordHash(updatedBase, safeRawNewPass)
@@ -1608,8 +1647,23 @@ class WaterPlantRepository private constructor(private val context: Context) {
         refreshCurrentProfileIfMatches(updated)
 
         syncStaffAccountDocuments(updated, previousEmail = existing?.googleEmail.orEmpty())
-        if (rawNewPass.isNotEmpty()) {
+        val prevUsername = existing?.username?.let { normalizeUsername(it) }.orEmpty()
+        val usernameChanged = prevUsername.isNotBlank() && prevUsername != cleanUser
+        if (rawNewPass.isNotEmpty() || usernameChanged) {
             syncPasswordVerifierToCloud(updated)
+            if (usernameChanged) {
+                deleteDocument("staffCredentials", prevUsername)
+                val db = rtdb
+                if (db != null && isFirebaseSignedIn()) {
+                    scope.launch {
+                        try {
+                            db.reference.child("authVerifiers").child(RtdbSyncHelper.sanitizeKey(prevUsername)).removeValue().await()
+                        } catch (e: Exception) {
+                            Log.w("WaterPlantRepo", "authVerifiers old username cleanup notice: ${e.message}")
+                        }
+                    }
+                }
+            }
         }
 
         if (isFirebaseSignedIn() && staffAuthApiClient.isConfigured()) {
@@ -1822,6 +1876,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
     }
 
     fun resolvePasswordReset(requestId: String, newPassword: String? = null): Boolean {
+        if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)) return false
         val req = _passwordResetRequests.value.find { it.id == requestId } ?: return false
         val resolvedTime = SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.getDefault()).format(Date())
         val adminName = _currentUser.value.name
@@ -1844,6 +1899,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
         storage.savePasswordResetRequests(_passwordResetRequests.value)
         syncDocument("passwordResetRequests", resolvedReq.id, resolvedReq.copy(newPasswordSet = ""))
+        appendAuditLog(
+            action = AuditActionType.PASSWORD_RESET,
+            module = AppModule.STAFF_MANAGEMENT,
+            recordId = resolvedReq.id,
+            recordLabel = "Reset request resolved for @${req.username}",
+            updatedValue = "Resolved by $adminName"
+        )
         addNotification("Request Resolved", "Password reset request for ${req.username} approved & resolved by Admin.", NotificationSeverity.SUCCESS)
         return true
     }
@@ -1876,6 +1938,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
     fun changeUserPassword(userId: String, newPassword: String): Boolean {
         val target = _userAccounts.value.find { it.id == userId || it.uid == userId } ?: return false
+        val caller = _currentUser.value
+        val isSelf = caller.id == target.id || caller.id == target.uid ||
+            normalizeUsername(caller.username) == normalizeUsername(target.username)
+        val canManageStaff = hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)
+        if (!isSelf && !canManageStaff) return false
+        if (isPrimaryAdminAccount(target) && !caller.isSuperAdmin && !isSelf) return false
+        if (target.role == UserRole.ADMIN && !caller.isSuperAdmin && caller.role != UserRole.ADMIN && !isSelf) return false
         val clean = newPassword.trim()
         if (!isValidStrongPassword(clean)) {
             return false
@@ -2447,11 +2516,34 @@ class WaterPlantRepository private constructor(private val context: Context) {
     }
 
     fun recordSecurityDepositTransaction(tx: SecurityDepositTransaction) {
-        withSyncAction("Security Deposit • ${tx.customerName}") {
-            _securityDeposits.value = _securityDeposits.value + tx
-            val newBalance = getCustomerSecurityDepositBalance(tx.customerId)
+        val isRefundOrAdjustment = tx.type == SecurityDepositTransactionType.FULL_REFUND ||
+            tx.type == SecurityDepositTransactionType.PARTIAL_REFUND ||
+            tx.type == SecurityDepositTransactionType.ADJUSTMENT
+        val isAuthorized = if (isRefundOrAdjustment) {
+            _currentUser.value.role == UserRole.ADMIN ||
+                hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.APPROVE) ||
+                hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.MANAGE)
+        } else {
+            _currentUser.value.role == UserRole.ADMIN ||
+                hasPermission(AppModule.CUSTOMERS, PermissionAction.ADD) ||
+                hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.ADD)
+        }
+        if (!isAuthorized) {
+            addNotification(
+                "Permission Denied",
+                if (isRefundOrAdjustment) "Admin or Payment Approval permission is required to process security deposit refunds/adjustments."
+                else "Permission required to record security deposit transactions.",
+                NotificationSeverity.WARNING
+            )
+            return
+        }
+        if (tx.type != SecurityDepositTransactionType.ADJUSTMENT && tx.amount < 0.0) return
+        val safeTx = if (tx.type == SecurityDepositTransactionType.ADJUSTMENT) tx else tx.copy(amount = tx.amount.coerceAtLeast(0.0))
+        withSyncAction("Security Deposit • ${safeTx.customerName}") {
+            _securityDeposits.value = _securityDeposits.value + safeTx
+            val newBalance = getCustomerSecurityDepositBalance(safeTx.customerId)
             _customers.value = _customers.value.map { cust ->
-                if (cust.id == tx.customerId) {
+                if (cust.id == safeTx.customerId) {
                     val updated = cust.copy(securityDeposit = newBalance, bottleDeposit = newBalance)
                     syncDocument("customers", updated.id, updated)
                     updated
@@ -2459,8 +2551,15 @@ class WaterPlantRepository private constructor(private val context: Context) {
             }
             storage.saveSecurityDeposits(_securityDeposits.value)
             storage.saveCustomers(_customers.value)
-            syncDocument("securityDeposits", tx.id, tx)
-            addNotification("Security Deposit", "${tx.type.label}: Rs. ${tx.amount.toInt()} for ${tx.customerName}", NotificationSeverity.SUCCESS)
+            syncDocument("securityDeposits", safeTx.id, safeTx)
+            appendAuditLog(
+                action = if (isRefundOrAdjustment) AuditActionType.APPROVE else AuditActionType.CREATE,
+                module = AppModule.PAYMENTS_BALANCES,
+                recordId = safeTx.id,
+                recordLabel = "${safeTx.type.label} • ${safeTx.customerName}",
+                updatedValue = "Rs. ${safeTx.amount.toInt()} (New Deposit Bal: Rs. ${newBalance.toInt()})"
+            )
+            addNotification("Security Deposit", "${safeTx.type.label}: Rs. ${safeTx.amount.toInt()} for ${safeTx.customerName}", NotificationSeverity.SUCCESS)
         }
     }
 
@@ -5184,6 +5283,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
             _plantWorkers.value = listOf(newWorker) + _plantWorkers.value.filterNot { it.id == workerId }
             storage.savePlantWorkers(_plantWorkers.value)
             syncDocument("plantWorkers", workerId, newWorker)
+            appendAuditLog(
+                action = AuditActionType.CREATE,
+                module = AppModule.STAFF_MANAGEMENT,
+                recordId = workerId,
+                recordLabel = "Worker: $cleanName",
+                updatedValue = "Designation=${newWorker.designation}, Salary=Rs.${newWorker.monthlySalary.toInt()}"
+            )
             addNotification("Staff Added", "Added worker $cleanName (Salary Rs. ${newWorker.monthlySalary.toInt()}).", NotificationSeverity.SUCCESS)
             Pair(true, "Worker '$cleanName' saved successfully.")
         }
@@ -5198,6 +5304,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val cleanName = worker.name.trim()
         if (cleanName.isEmpty()) return@synchronized Pair(false, "Staff name is required.")
         if (worker.monthlySalary < 0.0) return@synchronized Pair(false, "Monthly salary cannot be negative.")
+        val previous = _plantWorkers.value.find { it.id == worker.id }
         val updated = worker.copy(
             name = cleanName,
             cnic = worker.cnic.trim(),
@@ -5210,6 +5317,14 @@ class WaterPlantRepository private constructor(private val context: Context) {
             _plantWorkers.value = _plantWorkers.value.map { if (it.id == updated.id) updated else it }
             storage.savePlantWorkers(_plantWorkers.value)
             syncDocument("plantWorkers", updated.id, updated)
+            appendAuditLog(
+                action = AuditActionType.UPDATE,
+                module = AppModule.STAFF_MANAGEMENT,
+                recordId = updated.id,
+                recordLabel = "Worker: $cleanName",
+                previousValue = previous?.let { "Salary=Rs.${it.monthlySalary.toInt()}, Active=${it.active}" }.orEmpty(),
+                updatedValue = "Salary=Rs.${updated.monthlySalary.toInt()}, Active=${updated.active}"
+            )
             Pair(true, "Worker '$cleanName' updated successfully.")
         }
     }
@@ -5226,6 +5341,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
             _plantWorkers.value = _plantWorkers.value.filterNot { it.id == workerId }
             storage.savePlantWorkers(_plantWorkers.value)
             deleteDocument("plantWorkers", workerId)
+            appendAuditLog(
+                action = AuditActionType.DELETE,
+                module = AppModule.STAFF_MANAGEMENT,
+                recordId = workerId,
+                recordLabel = "Worker: ${existing.name}",
+                previousValue = "Salary=Rs.${existing.monthlySalary.toInt()}"
+            )
             Pair(true, "Removed worker '${existing.name}'. Historical salary expenses remain intact.")
         }
     }
@@ -5417,11 +5539,29 @@ class WaterPlantRepository private constructor(private val context: Context) {
             defaultBranchId = acc.defaultBranchId.ifBlank { cur.defaultBranchId },
             active = if (isSuper) true else acc.active,
             restrictToOwnDataOnly = if (isSuper || effectiveRole == UserRole.ADMIN) false else acc.restrictToOwnDataOnly,
-            restrictToTodayOnly = if (isSuper || effectiveRole == UserRole.ADMIN) false else acc.restrictToTodayOnly
+            restrictToTodayOnly = if (isSuper || effectiveRole == UserRole.ADMIN) false else acc.restrictToTodayOnly,
+            otherUserDataActions = PermissionDefaults.resolveOtherUserDataActions(
+                input = acc.otherUserDataActions,
+                restrictToOwnDataOnly = acc.restrictToOwnDataOnly,
+                role = effectiveRole,
+                isSuperAdmin = isSuper
+            )
         )
         _currentUser.value = updatedProfile
         syncNotificationUserContext()
         storage.saveCurrentProfile(updatedProfile)
+    }
+
+    fun canActOnOtherUserRecord(
+        action: PermissionAction,
+        createdByUid: String,
+        createdByName: String,
+        secondaryName: String = "",
+        user: UserProfile = _currentUser.value
+    ): Boolean {
+        if (user.isSuperAdmin || user.role == UserRole.ADMIN) return true
+        if (isRecordOwnedByUser(user, createdByUid, createdByName, secondaryName)) return true
+        return PermissionDefaults.hasOtherUserDataAction(user, action)
     }
 
     fun isRecordOwnedByUser(
@@ -7645,6 +7785,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
     fun deleteDelivery(deliveryId: String): Boolean = synchronized(mutationLock) {
         if (!hasPermission(AppModule.DELIVERIES, PermissionAction.DELETE)) return@synchronized false
         val delivery = _deliveries.value.find { it.id == deliveryId } ?: return@synchronized false
+        if (!canActOnOtherUserRecord(PermissionAction.DELETE, delivery.createdByUid, delivery.createdBy, delivery.staffName)) {
+            return@synchronized false
+        }
         withSyncAction("Delete Delivery ${delivery.deliveryNumber} • ${delivery.customerName}") {
 
         fun isItemReturnable(item: DeliveryItem): Boolean {
@@ -7755,6 +7898,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
     fun updateDelivery(updatedDelivery: Delivery): Boolean = synchronized(mutationLock) {
         if (!hasPermission(AppModule.DELIVERIES, PermissionAction.EDIT)) return@synchronized false
         val old = _deliveries.value.find { it.id == updatedDelivery.id } ?: return@synchronized false
+        if (!canActOnOtherUserRecord(PermissionAction.EDIT, old.createdByUid, old.createdBy, old.staffName)) {
+            return@synchronized false
+        }
         withSyncAction("Edit Delivery ${updatedDelivery.deliveryNumber} • ${updatedDelivery.customerName}") {
 
         fun isItemReturnable(item: DeliveryItem): Boolean {
@@ -8295,6 +8441,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
     fun deleteExpense(expenseId: String): Boolean = synchronized(mutationLock) {
         if (!hasPermission(AppModule.EXPENSES, PermissionAction.DELETE)) return@synchronized false
         val expense = _expenses.value.find { it.id == expenseId } ?: return@synchronized false
+        if (!canActOnOtherUserRecord(PermissionAction.DELETE, expense.createdByUid, expense.enteredBy)) {
+            return@synchronized false
+        }
         withSyncAction("Delete Expense ${expense.voucherNumber}") {
             // 1. Reverse all linked inventory line items if this expense purchased stock
             val lineItemsToReverse = expense.effectiveInventoryItems
@@ -8319,6 +8468,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
     fun updateExpense(updatedExpense: Expense): Boolean = synchronized(mutationLock) {
         if (!hasPermission(AppModule.EXPENSES, PermissionAction.EDIT)) return@synchronized false
         val old = _expenses.value.find { it.id == updatedExpense.id } ?: return@synchronized false
+        if (!canActOnOtherUserRecord(PermissionAction.EDIT, old.createdByUid, old.enteredBy)) {
+            return@synchronized false
+        }
 
         withSyncAction("Edit Expense ${updatedExpense.voucherNumber}") {
             val oldItems = old.effectiveInventoryItems
@@ -8465,6 +8617,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
     fun updatePayment(updatedPayment: Payment): Boolean = synchronized(mutationLock) {
         if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.EDIT)) return@synchronized false
         val old = _payments.value.find { it.id == updatedPayment.id } ?: return@synchronized false
+        if (!canActOnOtherUserRecord(PermissionAction.EDIT, old.createdByUid, old.receivedBy)) {
+            return@synchronized false
+        }
         val now = System.currentTimeMillis()
         val editorName = _currentUser.value.name.ifBlank { _currentUser.value.username }
         val editorUid = _currentUser.value.id.ifBlank { _currentUser.value.uid }
@@ -8764,6 +8919,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
     fun deletePayment(paymentId: String): Boolean = synchronized(mutationLock) {
         if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.DELETE)) return@synchronized false
         val target = _payments.value.find { it.id == paymentId } ?: return@synchronized false
+        if (!canActOnOtherUserRecord(PermissionAction.DELETE, target.createdByUid, target.receivedBy)) {
+            return@synchronized false
+        }
         withSyncAction("Delete Payment ${target.receiptNumber}") {
             val deleted = deletePaymentLocked(paymentId, recordAuditAndNotify = true) ?: return@withSyncAction false
             recalculateCashClosingsFromDateLocked(deleted.date)
@@ -9498,6 +9656,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
     fun approveCashClosingDifference(closingId: String): Boolean {
         if (!hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.APPROVE)) return false
         val target = _cashClosings.value.find { it.id == closingId } ?: return false
+        if (!canActOnOtherUserRecord(PermissionAction.APPROVE, "", target.closedBy)) return false
         return withSyncAction("Approve Cash Closing Diff • ${target.date}") {
             val updated = target.copy(
                 isApprovedByOwner = true,
@@ -11314,7 +11473,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
             businessId = _activePlantId.value,
             active = true,
             restrictToOwnDataOnly = if (isSuper || role == UserRole.ADMIN) false else (existingAccount?.restrictToOwnDataOnly == true),
-            restrictToTodayOnly = if (isSuper || role == UserRole.ADMIN) false else (existingAccount?.restrictToTodayOnly == true)
+            restrictToTodayOnly = if (isSuper || role == UserRole.ADMIN) false else (existingAccount?.restrictToTodayOnly == true),
+            otherUserDataActions = PermissionDefaults.resolveOtherUserDataActions(
+                input = existingAccount?.otherUserDataActions,
+                restrictToOwnDataOnly = if (isSuper || role == UserRole.ADMIN) false else (existingAccount?.restrictToOwnDataOnly == true),
+                role = role,
+                isSuperAdmin = isSuper
+            )
         )
         _currentUser.value = profile
         refreshSeenRecordsForCurrentUser()
@@ -11915,7 +12080,20 @@ class WaterPlantRepository private constructor(private val context: Context) {
             errors.add("Record count mismatch: Header indicates ${parsed.metadata.totalRecords} records, but payload contains $actualCount records.")
         }
 
-        val checksumMatched = parsed.metadata.checksumSha256.isNotBlank()
+        val expectedChecksum = parsed.metadata.checksumSha256.trim()
+        val checksumMatched = if (expectedChecksum.isNotBlank()) {
+            val normalizedForHash = parsed.copy(metadata = parsed.metadata.copy(checksumSha256 = ""))
+            val recomputed = storage.computeSha256(storage.serializeBackupData(normalizedForHash))
+            java.security.MessageDigest.isEqual(
+                recomputed.lowercase(Locale.ENGLISH).toByteArray(Charsets.UTF_8),
+                expectedChecksum.lowercase(Locale.ENGLISH).toByteArray(Charsets.UTF_8)
+            )
+        } else {
+            false
+        }
+        if (expectedChecksum.isNotBlank() && !checksumMatched) {
+            errors.add("Backup integrity check failed: SHA-256 checksum mismatch (file may be tampered or corrupted).")
+        }
 
         return BackupVerificationReport(
             isValid = errors.isEmpty(),

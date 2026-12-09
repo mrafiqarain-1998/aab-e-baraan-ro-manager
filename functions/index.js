@@ -21,13 +21,12 @@ const core = createAuthCore({
 exports.api = onRequest(
   {
     region: "us-central1",
-    cors: true,
+    cors: false,
     maxInstances: 10,
   },
   async (req, res) => {
     try {
-      const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
-      const remoteIp = forwarded || req.ip || "unknown";
+      const remoteIp = req.ip || String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() || "unknown";
       const parsedBody =
         typeof req.body === "string" && req.body.trim().startsWith("{")
           ? JSON.parse(req.body)
@@ -41,11 +40,11 @@ exports.api = onRequest(
         remoteIp
       );
       res.status(result.status).json(result.body);
-    } catch (err) {
+    } catch {
       res.status(500).json({
         ok: false,
         errorCode: "INTERNAL_ERROR",
-        message: err && err.message ? err.message : "Internal backend error",
+        message: "Internal backend error",
       });
     }
   }

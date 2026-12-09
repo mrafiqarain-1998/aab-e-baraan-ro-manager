@@ -497,42 +497,44 @@ fun MainAppScaffold(
                         }
                     } else null,
                     actions = {
-                        TooltipBox(
-                            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                            tooltip = { PlainTooltip { Text("AI Alerts & Insights") } },
-                            state = rememberTooltipState()
-                        ) {
-                            Box(contentAlignment = Alignment.TopEnd) {
-                                IconButton(
-                                    onClick = { showAiInsightsPanel = true },
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .testTag("topbar_ai_insights_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = "AI Alerts & Insights",
-                                        tint = if (aiSettings.enabled) WaterCyanBright else Color.White.copy(alpha = 0.55f),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                if (aiSettings.enabled && allAiAlerts.isNotEmpty()) {
-                                    val hasAudit = allAiAlerts.any { it.isAuditHighlight }
-                                    Box(
+                        if (isAdmin || canViewReports || canViewDashboard) {
+                            TooltipBox(
+                                positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                                tooltip = { PlainTooltip { Text("AI Alerts & Insights") } },
+                                state = rememberTooltipState()
+                            ) {
+                                Box(contentAlignment = Alignment.TopEnd) {
+                                    IconButton(
+                                        onClick = { showAiInsightsPanel = true },
                                         modifier = Modifier
-                                            .padding(top = 2.dp, end = 2.dp)
-                                            .size(15.dp)
-                                            .clip(CircleShape)
-                                            .background(if (hasAudit) ErrorRed else WarningAmber),
-                                        contentAlignment = Alignment.Center
+                                            .size(36.dp)
+                                            .testTag("topbar_ai_insights_btn")
                                     ) {
-                                        Text(
-                                            text = if (allAiAlerts.size > 9) "9+" else allAiAlerts.size.toString(),
-                                            color = Color.White,
-                                            fontSize = 8.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            maxLines = 1
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = "AI Alerts & Insights",
+                                            tint = if (aiSettings.enabled) WaterCyanBright else Color.White.copy(alpha = 0.55f),
+                                            modifier = Modifier.size(20.dp)
                                         )
+                                    }
+                                    if (aiSettings.enabled && allAiAlerts.isNotEmpty()) {
+                                        val hasAudit = allAiAlerts.any { it.isAuditHighlight }
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(top = 2.dp, end = 2.dp)
+                                                .size(15.dp)
+                                                .clip(CircleShape)
+                                                .background(if (hasAudit) ErrorRed else WarningAmber),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (allAiAlerts.size > 9) "9+" else allAiAlerts.size.toString(),
+                                                color = Color.White,
+                                                fontSize = 8.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }

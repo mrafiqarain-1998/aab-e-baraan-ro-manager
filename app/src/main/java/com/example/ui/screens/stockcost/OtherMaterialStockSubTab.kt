@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.*
 import com.example.ui.components.AiAlertDetailDialog
 import com.example.ui.components.CompactDropdownField
+import com.example.ui.components.CompactFormTextField
 import com.example.ui.components.InlineAiRowIndicators
 import com.example.ui.components.MobileFormDialog
 import com.example.ui.components.aiAuditCardBorder
@@ -1360,39 +1361,97 @@ fun EditMaterialDialog(
             }
         }
     ) {
-        OutlinedTextField(
-            value = name,
-            onValueChange = { name = it },
-            label = { Text("Item Name*", fontSize = 10.5.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        CompactDropdownField(
-            label = "Item Category (from Expenses)",
-            selectedText = itemCategory.ifBlank { "Uncategorized (Select new category)" },
-            options = categoryOptions,
-            optionLabel = { it },
-            onOptionSelected = { itemCategory = it }
-        )
-        Text("Cost Category (لاگت کی قسم)*", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
+        // Row 1: Item Name + Supplier
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf(ExpenseType.OPEX to "OPEX (Operating)", ExpenseType.CAPEX to "CAPEX (Asset)").forEach { (type, label) ->
+            CompactFormTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = "Item Name*",
+                modifier = Modifier.weight(1.2f)
+            )
+            CompactFormTextField(
+                value = supplier,
+                onValueChange = { supplier = it },
+                label = "Supplier",
+                modifier = Modifier.weight(0.95f)
+            )
+        }
+
+        // Row 2: Purchase Rate + Minimum Stock Level
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CompactFormTextField(
+                value = purchaseRate,
+                onValueChange = { purchaseRate = it },
+                label = "Rate (Rs.)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f)
+            )
+            CompactFormTextField(
+                value = minStockLevel,
+                onValueChange = { minStockLevel = it },
+                label = "Min Stock Alert",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Row 3: Category + UOM (aligned dropdown pair)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CompactDropdownField(
+                label = "Category",
+                selectedText = itemCategory.ifBlank { "Uncategorized" },
+                options = categoryOptions,
+                optionLabel = { it },
+                onOptionSelected = { itemCategory = it },
+                modifier = Modifier.weight(1.25f)
+            )
+            CompactDropdownField(
+                label = "UOM*",
+                selectedText = uom,
+                options = StockMasterOptions.MATERIAL_UOMS,
+                optionLabel = { it },
+                onOptionSelected = { uom = it },
+                modifier = Modifier.weight(0.75f)
+            )
+        }
+
+        // Row 4: Cost Category Toggle (compact)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Cost Type*",
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = WaterNavyPrimary
+            )
+            listOf(ExpenseType.OPEX to "OPEX", ExpenseType.CAPEX to "CAPEX").forEach { (type, label) ->
                 val selected = costType == type
                 Surface(
                     onClick = { costType = type },
                     shape = RoundedCornerShape(8.dp),
                     color = if (selected) WaterSkyButton else Color(0xFFF8FAFC),
                     border = BorderStroke(1.dp, if (selected) WaterBlueMedium else BorderLight),
-                    modifier = Modifier.weight(1f).height(36.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = label,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
                             color = if (selected) WaterSkyButtonContent else WaterNavyPrimary,
                             maxLines = 1,
                             softWrap = false
@@ -1401,36 +1460,6 @@ fun EditMaterialDialog(
                 }
             }
         }
-        CompactDropdownField(
-            label = "UOM*",
-            selectedText = uom,
-            options = StockMasterOptions.MATERIAL_UOMS,
-            optionLabel = { it },
-            onOptionSelected = { uom = it }
-        )
-        OutlinedTextField(
-            value = purchaseRate,
-            onValueChange = { purchaseRate = it },
-            label = { Text("Purchase Rate (Rs.)", fontSize = 10.5.sp) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = minStockLevel,
-            onValueChange = { minStockLevel = it },
-            label = { Text("Minimum Stock Level (کم از کم حد)", fontSize = 10.5.sp) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = supplier,
-            onValueChange = { supplier = it },
-            label = { Text("Supplier", fontSize = 10.5.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
     }
 }
 

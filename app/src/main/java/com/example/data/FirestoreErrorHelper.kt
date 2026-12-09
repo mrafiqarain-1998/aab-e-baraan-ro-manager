@@ -56,7 +56,11 @@ fun handleFirestoreError(
     }
 
     val jsonString = errorInfoJson.toString()
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    if (com.example.BuildConfig.DEBUG) {
+        Log.e("FirestoreError", "Firestore Error: $jsonString")
+    } else {
+        Log.e("FirestoreError", "Database error [${operationType.value}]: ${rootError.javaClass.simpleName}")
+    }
     return jsonString
 }
 

@@ -230,6 +230,59 @@ object PermissionDefaults {
         return out
     }
 
+    val OTHER_USER_DATA_ACTIONS: List<PermissionAction> = listOf(
+        PermissionAction.VIEW,
+        PermissionAction.EDIT,
+        PermissionAction.DELETE,
+        PermissionAction.MANAGE,
+        PermissionAction.APPROVE
+    )
+
+    val ALL_OTHER_USER_DATA_ACTION_NAMES: List<String> = OTHER_USER_DATA_ACTIONS.map { it.name }
+
+    fun resolveOtherUserDataActions(
+        input: List<String>?,
+        restrictToOwnDataOnly: Boolean,
+        role: UserRole,
+        isSuperAdmin: Boolean = false
+    ): List<String> {
+        if (isSuperAdmin || role == UserRole.ADMIN) {
+            return ALL_OTHER_USER_DATA_ACTION_NAMES
+        }
+        if (restrictToOwnDataOnly) {
+            return emptyList()
+        }
+        val validNames = ALL_OTHER_USER_DATA_ACTION_NAMES.toSet()
+        val cleaned = input.orEmpty()
+            .map { it.trim().uppercase() }
+            .filter { it in validNames }
+            .distinct()
+            .toMutableList()
+        if (cleaned.isEmpty()) {
+            // Legacy account with restrictToOwnDataOnly = false before granular other-user actions existed
+            return ALL_OTHER_USER_DATA_ACTION_NAMES
+        }
+        if (PermissionAction.VIEW.name !in cleaned) {
+            cleaned.add(0, PermissionAction.VIEW.name)
+        }
+        return cleaned
+    }
+
+    fun hasOtherUserDataAction(
+        profile: UserProfile,
+        action: PermissionAction
+    ): Boolean {
+        if (!profile.active) return false
+        if (profile.isSuperAdmin || profile.role == UserRole.ADMIN) return true
+        val effective = resolveOtherUserDataActions(
+            input = profile.otherUserDataActions,
+            restrictToOwnDataOnly = profile.restrictToOwnDataOnly,
+            role = profile.role,
+            isSuperAdmin = profile.isSuperAdmin
+        )
+        return action.name in effective
+    }
+
     fun hasModuleAction(
         profile: UserProfile,
         module: AppModule,

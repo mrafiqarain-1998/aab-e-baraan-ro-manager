@@ -6,17 +6,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -26,24 +27,121 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import com.example.model.AppModule
 import com.example.model.PasswordResetRequest
 import com.example.model.PermissionAction
 import com.example.model.PermissionDefaults
-import com.example.model.PlantBranch
 import com.example.model.UserAccount
 import com.example.model.UserRole
+import com.example.ui.components.CompactFormTextField
 import com.example.ui.components.MobileFormDialog
-import com.example.ui.components.StatusBadge
+import com.example.ui.screens.stockcost.StaffManagementSubTab
 import com.example.ui.theme.*
 import com.example.util.AppHaptics
 import com.example.viewmodel.WaterPlantViewModel
 
+private enum class StaffAndUserSubTab(
+    val title: String,
+    val icon: ImageVector
+) {
+    USER_MANAGEMENT("User Management", Icons.Default.ManageAccounts),
+    STAFF("Staff", Icons.Default.Badge)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UserManagementScreen(
+    viewModel: WaterPlantViewModel
+) {
+    val currentUser by viewModel.currentUser.collectAsState()
+    var activeTab by remember { mutableStateOf(StaffAndUserSubTab.USER_MANAGEMENT) }
+
+    val canManageWorkers = viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.ADD) ||
+        viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.EDIT) ||
+        viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WaterSkySurface)
+    ) {
+        // 2-Tab Bar: 1- User Management | 2- Staff
+        Surface(
+            color = WaterNavyPrimary,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            TabRow(
+                selectedTabIndex = activeTab.ordinal,
+                containerColor = WaterNavyPrimary,
+                contentColor = Color.White,
+                indicator = { tabPositions ->
+                    val idx = activeTab.ordinal
+                    if (idx < tabPositions.size) {
+                        TabRowDefaults.SecondaryIndicator(
+                            Modifier.tabIndicatorOffset(tabPositions[idx]),
+                            color = WaterMint,
+                            height = 2.5.dp
+                        )
+                    }
+                },
+                divider = {}
+            ) {
+                StaffAndUserSubTab.entries.forEach { tab ->
+                    val isSelected = activeTab == tab
+                    Tab(
+                        selected = isSelected,
+                        onClick = { activeTab = tab },
+                        modifier = Modifier
+                            .height(42.dp)
+                            .testTag("staff_user_tab_${tab.name.lowercase()}"),
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = null,
+                                    tint = if (isSelected) WaterMint else Color.White.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = tab.title,
+                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            when (activeTab) {
+                StaffAndUserSubTab.USER_MANAGEMENT -> {
+                    UserAccountsSubTab(viewModel = viewModel)
+                }
+                StaffAndUserSubTab.STAFF -> {
+                    StaffManagementSubTab(
+                        viewModel = viewModel,
+                        isAdmin = canManageWorkers || currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserAccountsSubTab(
     viewModel: WaterPlantViewModel
 ) {
     val context = LocalContext.current
@@ -54,14 +152,15 @@ fun UserManagementScreen(
     val plantBranches by viewModel.plantBranches.collectAsState()
     val activePlantId by viewModel.activePlantId.collectAsState()
 
-    val canManageStaff = viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE) ||
+    val canManageUsers = viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE) ||
         viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.ADD)
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var showChangeOwnPwdDialog by remember { mutableStateOf(false) }
-    var selectedAccountForDetail by remember { mutableStateOf<UserAccount?>(null) }
-    var accountToEdit by remember { mutableStateOf<UserAccount?>(null) }
+    var selectedAccountForRights by remember { mutableStateOf<UserAccount?>(null) }
+    var accountToEditProfile by remember { mutableStateOf<UserAccount?>(null) }
     var accountToChangePassword by remember { mutableStateOf<UserAccount?>(null) }
+    var accountToToggleActive by remember { mutableStateOf<UserAccount?>(null) }
     var accountToDelete by remember { mutableStateOf<UserAccount?>(null) }
     var requestToResolve by remember { mutableStateOf<PasswordResetRequest?>(null) }
 
@@ -70,11 +169,12 @@ fun UserManagementScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(WaterSkySurface),
+            .background(WaterSkySurface)
+            .testTag("user_management_sub_tab"),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Admin Header Banner + Change My Password button
+        // User Control Banner + Change My Password button
         item {
             Card(
                 shape = RoundedCornerShape(14.dp),
@@ -89,14 +189,14 @@ fun UserManagementScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Staff ID & Password Control",
+                                text = "User ID & Password Control",
                                 color = Color.White,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "عملے کے اکاؤنٹس، پاس ورڈ تبدیلی، ایکٹو/ان ایکٹو اور حذف کنٹرول",
+                                text = "یوزر اکاؤنٹس، پاس ورڈ تبدیلی، ایکٹو/ان ایکٹو اور اختیارات کنٹرول",
                                 color = WaterSkyLight,
                                 fontSize = 10.sp,
                                 lineHeight = 13.sp
@@ -263,7 +363,7 @@ fun UserManagementScreen(
             }
         }
 
-        // Single Header Add Staff Row (No Duplicate FAB)
+        // User Accounts Heading + Add User Button
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -272,7 +372,7 @@ fun UserManagementScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Staff Accounts (${userAccounts.size})",
+                        text = "User Accounts (${userAccounts.size})",
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 12.5.sp,
                         color = WaterNavyDark
@@ -285,7 +385,7 @@ fun UserManagementScreen(
                     )
                 }
 
-                if (canManageStaff) {
+                if (canManageUsers) {
                     Button(
                         onClick = { showCreateDialog = true },
                         colors = waterPrimaryButtonColors(),
@@ -293,12 +393,12 @@ fun UserManagementScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
                             .defaultMinSize(minHeight = 40.dp)
-                            .testTag("new_staff_button")
+                            .testTag("add_user_button")
                     ) {
                         Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "New Staff",
+                            text = "Add User",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -309,7 +409,7 @@ fun UserManagementScreen(
             }
         }
 
-        // Clean Structured User Table (S# | Initial | Name + Email | Role | Status | Action)
+        // Clean Structured User Table (S# | Initial | Name + Email | Role | Status | 3-Dots)
         item {
             Card(
                 shape = RoundedCornerShape(14.dp),
@@ -371,6 +471,8 @@ fun UserManagementScreen(
                             acc.id == "user_admin_01" ||
                             acc.username.equals("admin", ignoreCase = true)
                         val isPrimaryOrSelf = isProtectedAdmin || acc.id == currentUser.id
+                        val canEditThisProfile = canManageUsers && (!isProtectedAdmin || currentUser.isSuperAdmin) &&
+                            (acc.id != currentUser.id || currentUser.isSuperAdmin)
                         var showRowMenu by remember(acc.id) { mutableStateOf(false) }
 
                         val initialLetter = acc.name.trim().firstOrNull()?.uppercaseChar()?.toString()
@@ -399,7 +501,7 @@ fun UserManagementScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(if (acc.active) Color.White else Color(0xFFFEF2F2).copy(alpha = 0.35f))
-                                .clickable { selectedAccountForDetail = acc }
+                                .clickable { selectedAccountForRights = acc }
                                 .padding(horizontal = 10.dp, vertical = 9.dp)
                                 .testTag("user_row_${acc.username}"),
                             verticalAlignment = Alignment.CenterVertically
@@ -413,7 +515,7 @@ fun UserManagementScreen(
                                 modifier = Modifier.width(22.dp)
                             )
 
-                            // 2. Small Initial Circle (First letter of user's name — no photo)
+                            // 2. Small Initial Circle (First letter of user's name)
                             Box(
                                 modifier = Modifier
                                     .size(30.dp)
@@ -431,7 +533,7 @@ fun UserManagementScreen(
 
                             Spacer(modifier = Modifier.width(8.dp))
 
-                            // 3. Name with Email neatly stacked directly underneath
+                            // 3. Name + Email stacked neatly
                             Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                 Text(
                                     text = acc.name,
@@ -496,7 +598,7 @@ fun UserManagementScreen(
                                 }
                             }
 
-                            // 6. Action Menu Icon Button
+                            // 6. Action 3-Dots Menu
                             Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterEnd) {
                                 IconButton(
                                     onClick = { showRowMenu = true },
@@ -517,22 +619,33 @@ fun UserManagementScreen(
                                     containerColor = Color.White
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("Details & Rights", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary) },
+                                        text = { Text("Rights", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary) },
                                         leadingIcon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(16.dp)) },
                                         onClick = {
                                             showRowMenu = false
-                                            selectedAccountForDetail = acc
+                                            selectedAccountForRights = acc
                                         }
                                     )
+                                    if (canEditThisProfile) {
+                                        DropdownMenuItem(
+                                            text = { Text("Edit Profile", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = WaterBlueDeep) },
+                                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = WaterBlueDeep, modifier = Modifier.size(16.dp)) },
+                                            onClick = {
+                                                showRowMenu = false
+                                                accountToEditProfile = acc
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Change Password", fontSize = 11.sp, color = TextPrimaryDark) },
-                                        leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null, tint = WaterBlueDeep, modifier = Modifier.size(16.dp)) },
+                                        leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(16.dp)) },
                                         onClick = {
                                             showRowMenu = false
                                             accountToChangePassword = acc
                                         }
                                     )
-                                    if (!isPrimaryOrSelf) {
+                                    if (!isPrimaryOrSelf && canManageUsers) {
+                                        HorizontalDivider(color = BorderLight.copy(alpha = 0.7f))
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
@@ -552,13 +665,11 @@ fun UserManagementScreen(
                                             },
                                             onClick = {
                                                 showRowMenu = false
-                                                viewModel.toggleUserAccountActive(acc.id) { _, msg ->
-                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                }
+                                                accountToToggleActive = acc
                                             }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("Delete User", fontSize = 11.sp, color = ErrorRed, fontWeight = FontWeight.Bold) },
+                                            text = { Text("Delete", fontSize = 11.sp, color = ErrorRed, fontWeight = FontWeight.Bold) },
                                             leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(16.dp)) },
                                             onClick = {
                                                 showRowMenu = false
@@ -579,36 +690,24 @@ fun UserManagementScreen(
         }
     }
 
-    // 0. Modern User Detail & Rights Dialog (opened when clicking any user row)
-    selectedAccountForDetail?.let { clickedAcc ->
+    // 0. Unified User Rights Dialog (opened on row tap or 3-dots -> "Rights")
+    selectedAccountForRights?.let { clickedAcc ->
         val liveAcc = userAccounts.find { it.id == clickedAcc.id } ?: clickedAcc
         UserDetailRightsDialog(
             account = liveAcc,
             currentUser = currentUser,
             plantBranches = plantBranches,
             activePlantId = activePlantId,
-            onDismiss = { selectedAccountForDetail = null },
+            onDismiss = { selectedAccountForRights = null },
             onSaveAccount = { updated ->
                 AppHaptics.performSave(view)
                 viewModel.updateUserAccount(updated)
-                Toast.makeText(context, "Rights & details updated for ${updated.name}", Toast.LENGTH_SHORT).show()
-            },
-            onChangePassword = { acc ->
-                accountToChangePassword = acc
-            },
-            onToggleActive = { acc ->
-                viewModel.toggleUserAccountActive(acc.id) { _, msg ->
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                }
-            },
-            onRequestDelete = { acc ->
-                selectedAccountForDetail = null
-                accountToDelete = acc
+                Toast.makeText(context, "Rights updated for ${updated.name}", Toast.LENGTH_SHORT).show()
             }
         )
     }
 
-    // 1. Create Staff Account Dialog
+    // 1. Create User Account Dialog (Unified Role + Other Users Data + Module Rights Matrix)
     if (showCreateDialog) {
         var name by remember { mutableStateOf("") }
         var username by remember { mutableStateOf("") }
@@ -617,16 +716,16 @@ fun UserManagementScreen(
         var googleEmail by remember { mutableStateOf("") }
         var selectedRole by remember { mutableStateOf(UserRole.INCHARGE) }
         var customPerms by remember { mutableStateOf(PermissionDefaults.defaultPermissionsForRole(UserRole.INCHARGE)) }
+        var otherUserDataActions by remember { mutableStateOf(PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet()) }
         var selectedBranches by remember { mutableStateOf(setOf(activePlantId.ifBlank { PermissionDefaults.DEFAULT_PLANT_ID })) }
-        var restrictToOwnDataOnly by remember { mutableStateOf(false) }
         var restrictToTodayOnly by remember { mutableStateOf(false) }
         var errorMsg by remember { mutableStateOf<String?>(null) }
 
         val hasUnsaved = name.isNotBlank() || username.isNotBlank() || password.isNotBlank() || phone.isNotBlank() || googleEmail.isNotBlank()
 
         MobileFormDialog(
-            title = "Create Staff Account",
-            subtitle = "عملے کی نئی آئی ڈی، پاس ورڈ اور اختیارات سیٹ کریں",
+            title = "Create User Account",
+            subtitle = "نیا یوزر اکاؤنٹ، پاس ورڈ اور اختیارات سیٹ کریں",
             hasUnsavedChanges = hasUnsaved,
             onDismiss = { showCreateDialog = false },
             footerContent = {
@@ -643,11 +742,24 @@ fun UserManagementScreen(
                             errorMsg = "Name, Username, and Password are required."
                             return@Button
                         }
+                        if (cleanPass.length < 6) {
+                            errorMsg = "Password must be at least 6 characters."
+                            return@Button
+                        }
                         if (userAccounts.any { it.username.trim().removePrefix("@").trim().equals(cleanUser, ignoreCase = true) }) {
                             errorMsg = "Username '@$cleanUser' already exists."
                             return@Button
                         }
                         val branchList = selectedBranches.toList().ifEmpty { listOf(activePlantId.ifBlank { PermissionDefaults.DEFAULT_PLANT_ID }) }
+                        val canSeeOthers = selectedRole == UserRole.ADMIN || PermissionAction.VIEW.name in otherUserDataActions
+                        val finalOtherActions = if (selectedRole == UserRole.ADMIN) {
+                            PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES
+                        } else if (canSeeOthers) {
+                            PermissionDefaults.OTHER_USER_DATA_ACTIONS.map { it.name }.filter { it in otherUserDataActions }
+                        } else {
+                            emptyList()
+                        }
+                        AppHaptics.performSave(view)
                         viewModel.createUserAccount(
                             UserAccount(
                                 name = cleanName,
@@ -656,144 +768,333 @@ fun UserManagementScreen(
                                 phone = phone.trim(),
                                 googleEmail = cleanEmail,
                                 role = selectedRole,
-                                permissions = customPerms,
+                                permissions = if (selectedRole == UserRole.ADMIN) PermissionDefaults.fullAdminPermissions() else customPerms,
                                 hasExplicitPermissions = true,
                                 assignedBranchIds = branchList,
                                 defaultBranchId = branchList.first(),
                                 active = true,
-                                restrictToOwnDataOnly = restrictToOwnDataOnly,
-                                restrictToTodayOnly = restrictToTodayOnly
+                                restrictToOwnDataOnly = !canSeeOthers,
+                                restrictToTodayOnly = if (selectedRole == UserRole.ADMIN) false else restrictToTodayOnly,
+                                otherUserDataActions = finalOtherActions
                             )
                         )
                         showCreateDialog = false
                     },
                     colors = waterPrimaryButtonColors(),
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.testTag("create_staff_submit_btn")
+                    modifier = Modifier.testTag("create_user_submit_btn")
                 ) {
-                    Text("Create Account", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Create User", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         ) {
-            OutlinedTextField(
+            CompactFormTextField(
                 value = name,
                 onValueChange = { name = it; errorMsg = null },
-                label = { Text("Staff Full Name*", fontSize = 10.5.sp) },
-                singleLine = true,
+                label = "User Full Name*",
+                placeholder = "e.g. Muhammad Rashid",
                 modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = username,
-                onValueChange = { username = it; errorMsg = null },
-                label = { Text("Username / Staff Login ID*", fontSize = 10.5.sp) },
-                placeholder = { Text("e.g. rashid1 (no Gmail required)", fontSize = 11.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it; errorMsg = null },
-                label = { Text("Set Password*", fontSize = 10.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = phone,
-                onValueChange = { phone = it },
-                label = { Text("Mobile Phone Number", fontSize = 10.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = googleEmail,
-                onValueChange = { googleEmail = it },
-                label = { Text("Staff Gmail (Optional Fallback)", fontSize = 10.5.sp) },
-                placeholder = { Text("Optional — Staff ID works without Gmail", fontSize = 11.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Text(
-                text = "عملہ بغیر جی میل کے صرف یوزر نیم اور پاس ورڈ سے لاگ ان کر سکتا ہے۔",
-                fontSize = 9.5.sp,
-                color = WaterBlueMedium
-            )
-            Text(
-                text = "Role Preset (عہدہ):",
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = WaterNavyPrimary
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilterChip(
-                    selected = selectedRole == UserRole.INCHARGE,
-                    onClick = {
-                        selectedRole = UserRole.INCHARGE
-                        customPerms = PermissionDefaults.defaultPermissionsForRole(UserRole.INCHARGE)
-                    },
-                    colors = waterFilterChipColors(),
-                    label = { Text("Supervisor", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+                CompactFormTextField(
+                    value = username,
+                    onValueChange = { username = it; errorMsg = null },
+                    label = "Username / Login ID*",
+                    placeholder = "e.g. rashid1",
                     modifier = Modifier.weight(1f)
                 )
-                FilterChip(
-                    selected = selectedRole == UserRole.ADMIN,
-                    onClick = {
-                        selectedRole = UserRole.ADMIN
-                        customPerms = PermissionDefaults.defaultPermissionsForRole(UserRole.ADMIN)
-                    },
-                    colors = waterFilterChipColors(),
-                    label = { Text("Admin", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = selectedRole == UserRole.VIEW_ONLY,
-                    onClick = {
-                        selectedRole = UserRole.VIEW_ONLY
-                        customPerms = PermissionDefaults.defaultPermissionsForRole(UserRole.VIEW_ONLY)
-                    },
-                    colors = waterFilterChipColors(),
-                    label = { Text("View-Only", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+                CompactFormTextField(
+                    value = password,
+                    onValueChange = { password = it; errorMsg = null },
+                    label = "Password* (min 6)",
+                    placeholder = "••••••",
                     modifier = Modifier.weight(1f)
                 )
             }
-
-            if (plantBranches.size > 1) {
-                BranchAssignmentSelector(
-                    branches = plantBranches,
-                    selectedBranchIds = selectedBranches,
-                    onToggleBranch = { bId ->
-                        selectedBranches = if (bId in selectedBranches) {
-                            if (selectedBranches.size > 1) selectedBranches - bId else selectedBranches
-                        } else {
-                            selectedBranches + bId
-                        }
-                    }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CompactFormTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = "Mobile Phone",
+                    placeholder = "03XX-XXXXXXX",
+                    modifier = Modifier.weight(0.95f)
+                )
+                CompactFormTextField(
+                    value = googleEmail,
+                    onValueChange = { googleEmail = it },
+                    label = "User Gmail (Optional)",
+                    placeholder = "name@gmail.com",
+                    modifier = Modifier.weight(1.05f)
                 )
             }
-
-            AdminSpecialControlsCard(
-                permissions = customPerms,
-                onPermissionsChanged = { customPerms = it },
-                restrictToOwnDataOnly = restrictToOwnDataOnly,
-                onRestrictOwnDataChanged = { restrictToOwnDataOnly = it },
-                restrictToTodayOnly = restrictToTodayOnly,
-                onRestrictTodayOnlyChanged = { restrictToTodayOnly = it }
+            Text(
+                text = "یوزر بغیر جی میل کے صرف یوزر نیم اور پاس ورڈ سے بھی لاگ ان کر سکتا ہے۔",
+                fontSize = 9.sp,
+                color = WaterBlueMedium
             )
 
-            PermissionMatrixEditor(
+            RoleAndDataAccessCard(
+                selectedRole = selectedRole,
+                canAssignAdmin = currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN,
+                onRoleSelected = { role ->
+                    selectedRole = role
+                    customPerms = PermissionDefaults.defaultPermissionsForRole(role)
+                    otherUserDataActions = when (role) {
+                        UserRole.ADMIN -> PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet()
+                        UserRole.INCHARGE -> PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet()
+                        UserRole.VIEW_ONLY -> setOf(PermissionAction.VIEW.name)
+                    }
+                },
+                otherUserDataActions = otherUserDataActions,
+                onOtherUserDataActionsChanged = { otherUserDataActions = it },
+                restrictToTodayOnly = restrictToTodayOnly,
+                onRestrictTodayOnlyChanged = { restrictToTodayOnly = it },
+                plantBranches = plantBranches,
+                selectedBranches = selectedBranches,
+                onToggleBranch = { bId ->
+                    selectedBranches = if (bId in selectedBranches) {
+                        if (selectedBranches.size > 1) selectedBranches - bId else selectedBranches
+                    } else {
+                        selectedBranches + bId
+                    }
+                }
+            )
+
+            UnifiedModuleRightsMatrixCard(
                 permissions = customPerms,
                 onPermissionsChanged = { customPerms = it }
             )
 
             if (errorMsg != null) {
-                Text(errorMsg!!, color = ErrorRed, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                Text(errorMsg!!, color = ErrorRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
 
-    // 2. Admin Change Password for Any Staff Account (including Admin accounts)
+    // 2. Edit User Profile Dialog (all user profile fields editable cleanly)
+    accountToEditProfile?.let { targetAcc ->
+        val isPrimaryAdmin = targetAcc.isSuperAdmin || targetAcc.id == "user_admin_01" || targetAcc.username.equals("admin", ignoreCase = true)
+        var name by remember(targetAcc.id) { mutableStateOf(targetAcc.name) }
+        var username by remember(targetAcc.id) { mutableStateOf(targetAcc.username) }
+        var phone by remember(targetAcc.id) { mutableStateOf(targetAcc.phone) }
+        var googleEmail by remember(targetAcc.id) { mutableStateOf(targetAcc.googleEmail) }
+        var selectedRole by remember(targetAcc.id) { mutableStateOf(targetAcc.role) }
+        var selectedBranches by remember(targetAcc.id) {
+            mutableStateOf(targetAcc.assignedBranchIds.ifEmpty { listOf(activePlantId.ifBlank { PermissionDefaults.DEFAULT_PLANT_ID }) }.toSet())
+        }
+        var editError by remember { mutableStateOf<String?>(null) }
+
+        val hasUnsaved = name.trim() != targetAcc.name ||
+            username.trim().lowercase() != targetAcc.username.trim().lowercase() ||
+            phone.trim() != targetAcc.phone ||
+            googleEmail.trim().lowercase() != targetAcc.googleEmail.trim().lowercase() ||
+            selectedRole != targetAcc.role ||
+            selectedBranches != targetAcc.assignedBranchIds.ifEmpty { listOf(activePlantId.ifBlank { PermissionDefaults.DEFAULT_PLANT_ID }) }.toSet()
+
+        MobileFormDialog(
+            title = "Edit User Profile",
+            subtitle = "یوزر کا نام، لاگ ان آئی ڈی، فون، ای میل اور عہدہ تبدیل کریں",
+            hasUnsavedChanges = hasUnsaved,
+            onDismiss = { accountToEditProfile = null },
+            footerContent = {
+                TextButton(onClick = { accountToEditProfile = null }) {
+                    Text("Cancel", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TextSecondaryDark)
+                }
+                Button(
+                    onClick = {
+                        val cleanName = name.trim()
+                        val cleanUser = if (isPrimaryAdmin) targetAcc.username else username.trim().removePrefix("@").trim().lowercase()
+                        val cleanEmail = googleEmail.trim().lowercase()
+                        when {
+                            cleanName.isEmpty() -> {
+                                editError = "User Full Name is required."
+                                return@Button
+                            }
+                            cleanUser.isEmpty() -> {
+                                editError = "Username / Login ID is required."
+                                return@Button
+                            }
+                            !isPrimaryAdmin && userAccounts.any {
+                                it.id != targetAcc.id && it.username.trim().removePrefix("@").trim().equals(cleanUser, ignoreCase = true)
+                            } -> {
+                                editError = "Username '@$cleanUser' is already taken."
+                                return@Button
+                            }
+                        }
+                        val branchList = selectedBranches.toList().ifEmpty { listOf(activePlantId.ifBlank { PermissionDefaults.DEFAULT_PLANT_ID }) }
+                        val finalRole = if (isPrimaryAdmin) UserRole.ADMIN else selectedRole
+                        val finalPerms = when {
+                            isPrimaryAdmin || finalRole == UserRole.ADMIN -> PermissionDefaults.fullAdminPermissions()
+                            finalRole != targetAcc.role -> PermissionDefaults.defaultPermissionsForRole(finalRole)
+                            else -> targetAcc.permissions
+                        }
+                        AppHaptics.performSave(view)
+                        viewModel.updateUserAccount(
+                            targetAcc.copy(
+                                name = cleanName,
+                                username = cleanUser,
+                                phone = phone.trim(),
+                                googleEmail = cleanEmail,
+                                role = finalRole,
+                                isSuperAdmin = isPrimaryAdmin,
+                                permissions = finalPerms,
+                                hasExplicitPermissions = true,
+                                assignedBranchIds = branchList,
+                                defaultBranchId = branchList.first()
+                            )
+                        )
+                        Toast.makeText(context, "Profile updated for $cleanName", Toast.LENGTH_SHORT).show()
+                        accountToEditProfile = null
+                    },
+                    colors = waterPrimaryButtonColors(),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.testTag("save_edit_user_profile_btn")
+                ) {
+                    Text("Save Profile", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        ) {
+            CompactFormTextField(
+                value = name,
+                onValueChange = { name = it; editError = null },
+                label = "User Full Name*",
+                placeholder = "Full Name",
+                modifier = Modifier.fillMaxWidth()
+            )
+            CompactFormTextField(
+                value = username,
+                onValueChange = { if (!isPrimaryAdmin) { username = it; editError = null } },
+                label = if (isPrimaryAdmin) "Username / Login ID (Locked for Super Admin)" else "Username / Login ID*",
+                placeholder = "e.g. rashid1",
+                readOnly = isPrimaryAdmin,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CompactFormTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = "Mobile Phone",
+                    placeholder = "03XX-XXXXXXX",
+                    modifier = Modifier.weight(0.95f)
+                )
+                CompactFormTextField(
+                    value = googleEmail,
+                    onValueChange = { googleEmail = it },
+                    label = "Email / Gmail",
+                    placeholder = "user@gmail.com",
+                    modifier = Modifier.weight(1.05f)
+                )
+            }
+
+            if (isPrimaryAdmin) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = WaterSkyLight,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Super Admin role and full access are permanently protected.",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = WaterNavyPrimary,
+                        modifier = Modifier.padding(9.dp)
+                    )
+                }
+            } else {
+                Text(
+                    text = "Role (عہدہ):",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = WaterNavyPrimary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    val roleOptions = buildList {
+                        if (currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN || selectedRole == UserRole.ADMIN) {
+                            add(Triple(UserRole.ADMIN, "Admin", Icons.Default.AdminPanelSettings))
+                        }
+                        add(Triple(UserRole.INCHARGE, "Supervisor", Icons.Default.Engineering))
+                        add(Triple(UserRole.VIEW_ONLY, "View-Only", Icons.Default.Visibility))
+                    }
+                    roleOptions.forEach { (role, label, icon) ->
+                        val isSel = selectedRole == role
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = if (isSel) WaterNavyPrimary else WaterSkySurface,
+                            border = BorderStroke(0.8.dp, if (isSel) WaterNavyPrimary else BorderLight),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .clickable { selectedRole = role }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(icon, contentDescription = null, tint = if (isSel) Color.White else WaterNavyPrimary, modifier = Modifier.size(13.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(label, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = if (isSel) Color.White else WaterNavyDark, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+
+                if (plantBranches.size > 1) {
+                    Text(
+                        text = "Assigned Branches:",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = WaterNavyPrimary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        plantBranches.forEach { branch ->
+                            val sel = branch.id in selectedBranches
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = if (sel) WaterNavyPrimary else WaterSkySurface,
+                                border = BorderStroke(0.8.dp, if (sel) WaterNavyPrimary else BorderLight),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(28.dp)
+                                    .clickable {
+                                        selectedBranches = if (sel) {
+                                            if (selectedBranches.size > 1) selectedBranches - branch.id else selectedBranches
+                                        } else {
+                                            selectedBranches + branch.id
+                                        }
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                    Text(branch.name, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = if (sel) Color.White else WaterNavyDark, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (editError != null) {
+                Text(editError!!, color = ErrorRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    // 3. Change Password for Any User Account
     accountToChangePassword?.let { targetAcc ->
         var newPassword by remember { mutableStateOf("") }
         var confirmPassword by remember { mutableStateOf("") }
@@ -814,9 +1115,10 @@ fun UserManagementScreen(
                         val cleanNew = newPassword.trim()
                         val cleanConfirm = confirmPassword.trim()
                         when {
-                            cleanNew.isBlank() -> resetError = "Please enter a new password"
+                            cleanNew.length < 6 -> resetError = "Password must be at least 6 characters"
                             cleanNew != cleanConfirm -> resetError = "Passwords do not match"
                             else -> {
+                                AppHaptics.performSave(view)
                                 viewModel.resetUserPassword(targetAcc.id, cleanNew)
                                 Toast.makeText(context, "Password changed for @${targetAcc.username}", Toast.LENGTH_SHORT).show()
                                 accountToChangePassword = null
@@ -863,7 +1165,7 @@ fun UserManagementScreen(
         }
     }
 
-    // 3. Admin Change Own Password Dialog
+    // 4. Change Own Password Dialog
     if (showChangeOwnPwdDialog) {
         var currentPwd by remember { mutableStateOf("") }
         var newPwd by remember { mutableStateOf("") }
@@ -873,7 +1175,7 @@ fun UserManagementScreen(
 
         MobileFormDialog(
             title = "Change My Password",
-            subtitle = "ایڈمن اپنا موجودہ پاس ورڈ تبدیل کریں",
+            subtitle = "اپنا موجودہ پاس ورڈ تبدیل کریں",
             hasUnsavedChanges = currentPwd.isNotBlank() || newPwd.isNotBlank() || confirmPwd.isNotBlank(),
             onDismiss = { showChangeOwnPwdDialog = false },
             footerContent = {
@@ -884,10 +1186,12 @@ fun UserManagementScreen(
                     onClick = {
                         when {
                             currentPwd.isBlank() || newPwd.isBlank() -> errorMsg = "All fields are required"
+                            newPwd.trim().length < 6 -> errorMsg = "New password must be at least 6 characters"
                             newPwd != confirmPwd -> errorMsg = "New passwords do not match"
                             else -> {
                                 viewModel.changeOwnPassword(currentPwd, newPwd) { success, msg ->
                                     if (success) {
+                                        AppHaptics.performSave(view)
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         showChangeOwnPwdDialog = false
                                     } else {
@@ -939,7 +1243,59 @@ fun UserManagementScreen(
         }
     }
 
-    // 4. Confirm Delete Staff Account
+    // 5. Confirmation Dialog for Mark Inactive / Mark Active
+    accountToToggleActive?.let { targetAcc ->
+        val willDeactivate = targetAcc.active
+        AlertDialog(
+            onDismissRequest = { accountToToggleActive = null },
+            containerColor = Color.White,
+            titleContentColor = if (willDeactivate) WarningOrange else SuccessGreen,
+            textContentColor = TextPrimaryDark,
+            title = {
+                Text(
+                    text = if (willDeactivate) "Mark User Inactive?" else "Mark User Active?",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    color = if (willDeactivate) WarningOrange else SuccessGreen
+                )
+            },
+            text = {
+                Text(
+                    text = if (willDeactivate) {
+                        "Deactivate '${targetAcc.name}' (@${targetAcc.username})? They will be blocked from signing in until reactivated.\nکیا آپ اس یوزر کو ان ایکٹو کرنا چاہتے ہیں؟"
+                    } else {
+                        "Reactivate '${targetAcc.name}' (@${targetAcc.username}) so they can sign in again?\nکیا آپ اس یوزر کو دوبارہ ایکٹو کرنا چاہتے ہیں؟"
+                    },
+                    fontSize = 11.sp,
+                    color = TextPrimaryDark
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        AppHaptics.performSave(view)
+                        viewModel.toggleUserAccountActive(targetAcc.id) { _, msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                        accountToToggleActive = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (willDeactivate) WarningOrange else SuccessGreen,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(if (willDeactivate) "Mark Inactive" else "Mark Active", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { accountToToggleActive = null }) {
+                    Text("Cancel", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TextSecondaryDark)
+                }
+            }
+        )
+    }
+
+    // 6. Confirmation Dialog for Delete User Account
     accountToDelete?.let { targetAcc ->
         AlertDialog(
             onDismissRequest = { accountToDelete = null },
@@ -947,11 +1303,11 @@ fun UserManagementScreen(
             titleContentColor = ErrorRed,
             textContentColor = TextPrimaryDark,
             title = {
-                Text("Delete Staff Account?", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = ErrorRed)
+                Text("Delete User Account?", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = ErrorRed)
             },
             text = {
                 Text(
-                    "Remove '${targetAcc.name}' (@${targetAcc.username})? They will no longer be able to sign in.\nکیا آپ یہ اسٹاف اکاؤنٹ حذف کرنا چاہتے ہیں؟",
+                    "Permanently remove '${targetAcc.name}' (@${targetAcc.username})? They will no longer be able to sign in.\nکیا آپ یہ یوزر اکاؤنٹ حذف کرنا چاہتے ہیں؟",
                     fontSize = 11.sp,
                     color = TextPrimaryDark
                 )
@@ -978,7 +1334,7 @@ fun UserManagementScreen(
         )
     }
 
-    // 5. Resolve Pending Request Dialog
+    // 7. Resolve Pending Password Reset Request Dialog
     requestToResolve?.let { req ->
         var inputPass by remember { mutableStateOf("123456") }
 
@@ -994,6 +1350,7 @@ fun UserManagementScreen(
                 Button(
                     onClick = {
                         val pass = if (inputPass.isBlank()) "123456" else inputPass.trim()
+                        AppHaptics.performSave(view)
                         viewModel.resolvePasswordReset(req.id, pass)
                         requestToResolve = null
                     },
@@ -1015,755 +1372,6 @@ fun UserManagementScreen(
                 label = { Text("Set New Password (نیا پاس ورڈ)*", fontSize = 10.5.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
-            )
-        }
-    }
-
-    // 6. Edit Staff Account Dialog (Name, Phone, Staff Gmail, Role, Permissions, Branches)
-    accountToEdit?.let { targetAcc ->
-        val isPrimaryAdmin = targetAcc.isSuperAdmin || targetAcc.id == "user_admin_01" || targetAcc.username.equals("admin", ignoreCase = true)
-        var name by remember(targetAcc.id) { mutableStateOf(targetAcc.name) }
-        var phone by remember(targetAcc.id) { mutableStateOf(targetAcc.phone) }
-        var googleEmail by remember(targetAcc.id) { mutableStateOf(targetAcc.googleEmail) }
-        var selectedRole by remember(targetAcc.id) { mutableStateOf(targetAcc.role) }
-        var customPerms by remember(targetAcc.id) {
-            mutableStateOf(PermissionDefaults.normalizePermissions(targetAcc.permissions, targetAcc.role, isPrimaryAdmin))
-        }
-        var selectedBranches by remember(targetAcc.id) {
-            mutableStateOf(targetAcc.assignedBranchIds.ifEmpty { listOf(activePlantId.ifBlank { PermissionDefaults.DEFAULT_PLANT_ID }) }.toSet())
-        }
-        var restrictToOwnDataOnly by remember(targetAcc.id) { mutableStateOf(targetAcc.restrictToOwnDataOnly) }
-        var restrictToTodayOnly by remember(targetAcc.id) { mutableStateOf(targetAcc.restrictToTodayOnly) }
-        var editError by remember { mutableStateOf<String?>(null) }
-
-        val hasUnsaved = name != targetAcc.name || phone != targetAcc.phone ||
-            googleEmail != targetAcc.googleEmail || selectedRole != targetAcc.role ||
-            customPerms != targetAcc.permissions ||
-            restrictToOwnDataOnly != targetAcc.restrictToOwnDataOnly ||
-            restrictToTodayOnly != targetAcc.restrictToTodayOnly
-
-        MobileFormDialog(
-            title = "Edit Staff Account",
-            subtitle = "Login ID: @${targetAcc.username}",
-            hasUnsavedChanges = hasUnsaved,
-            onDismiss = { accountToEdit = null },
-            footerContent = {
-                TextButton(onClick = { accountToEdit = null }) {
-                    Text("Cancel", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TextSecondaryDark)
-                }
-                Button(
-                    onClick = {
-                        val cleanName = name.trim()
-                        if (cleanName.isEmpty()) {
-                            editError = "Staff Full Name is required."
-                            return@Button
-                        }
-                        val branchList = selectedBranches.toList().ifEmpty { listOf(activePlantId.ifBlank { PermissionDefaults.DEFAULT_PLANT_ID }) }
-                        val finalRole = if (isPrimaryAdmin) UserRole.ADMIN else selectedRole
-                        val finalPerms = if (isPrimaryAdmin) PermissionDefaults.fullAdminPermissions() else customPerms
-                        viewModel.updateUserAccount(
-                            targetAcc.copy(
-                                name = cleanName,
-                                phone = phone.trim(),
-                                googleEmail = googleEmail.trim().lowercase(),
-                                role = finalRole,
-                                isSuperAdmin = isPrimaryAdmin,
-                                permissions = finalPerms,
-                                hasExplicitPermissions = true,
-                                assignedBranchIds = branchList,
-                                defaultBranchId = branchList.first(),
-                                restrictToOwnDataOnly = if (isPrimaryAdmin) false else restrictToOwnDataOnly,
-                                restrictToTodayOnly = if (isPrimaryAdmin) false else restrictToTodayOnly
-                            )
-                        )
-                        Toast.makeText(context, "Updated @${targetAcc.username}", Toast.LENGTH_SHORT).show()
-                        accountToEdit = null
-                    },
-                    colors = waterPrimaryButtonColors(),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.testTag("save_edit_staff_btn")
-                ) {
-                    Text("Save Changes", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        ) {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it; editError = null },
-                label = { Text("Staff Full Name*", fontSize = 10.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = phone,
-                onValueChange = { phone = it },
-                label = { Text("Mobile Phone Number", fontSize = 10.5.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = googleEmail,
-                onValueChange = { googleEmail = it },
-                label = { Text("Staff Gmail (Optional Fallback)", fontSize = 10.5.sp) },
-                placeholder = { Text("Optional — Staff ID works without Gmail", fontSize = 11.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (isPrimaryAdmin) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = WaterSkyLight,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Super Admin protection enabled: role and full permissions cannot be downgraded.",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = WaterNavyPrimary,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            } else {
-                Text(
-                    text = "Role Preset (عہدہ):",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = WaterNavyPrimary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FilterChip(
-                        selected = selectedRole == UserRole.INCHARGE,
-                        onClick = {
-                            selectedRole = UserRole.INCHARGE
-                            customPerms = PermissionDefaults.defaultPermissionsForRole(UserRole.INCHARGE)
-                        },
-                        colors = waterFilterChipColors(),
-                        label = { Text("Supervisor", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = selectedRole == UserRole.ADMIN,
-                        onClick = {
-                            selectedRole = UserRole.ADMIN
-                            customPerms = PermissionDefaults.defaultPermissionsForRole(UserRole.ADMIN)
-                        },
-                        colors = waterFilterChipColors(),
-                        label = { Text("Admin", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = selectedRole == UserRole.VIEW_ONLY,
-                        onClick = {
-                            selectedRole = UserRole.VIEW_ONLY
-                            customPerms = PermissionDefaults.defaultPermissionsForRole(UserRole.VIEW_ONLY)
-                        },
-                        colors = waterFilterChipColors(),
-                        label = { Text("View-Only", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                if (plantBranches.size > 1) {
-                    BranchAssignmentSelector(
-                        branches = plantBranches,
-                        selectedBranchIds = selectedBranches,
-                        onToggleBranch = { bId ->
-                            selectedBranches = if (bId in selectedBranches) {
-                                if (selectedBranches.size > 1) selectedBranches - bId else selectedBranches
-                            } else {
-                                selectedBranches + bId
-                            }
-                        }
-                    )
-                }
-
-                AdminSpecialControlsCard(
-                    permissions = customPerms,
-                    onPermissionsChanged = { customPerms = it },
-                    restrictToOwnDataOnly = restrictToOwnDataOnly,
-                    onRestrictOwnDataChanged = { restrictToOwnDataOnly = it },
-                    restrictToTodayOnly = restrictToTodayOnly,
-                    onRestrictTodayOnlyChanged = { restrictToTodayOnly = it }
-                )
-
-                PermissionMatrixEditor(
-                    permissions = customPerms,
-                    onPermissionsChanged = { customPerms = it }
-                )
-            }
-            if (editError != null) {
-                Text(editError!!, color = ErrorRed, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun BranchAssignmentSelector(
-    branches: List<PlantBranch>,
-    selectedBranchIds: Set<String>,
-    onToggleBranch: (String) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = "Assigned Plant Branches:",
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Bold,
-            color = WaterNavyPrimary
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            branches.forEach { b ->
-                val selected = b.id in selectedBranchIds
-                FilterChip(
-                    selected = selected,
-                    onClick = { onToggleBranch(b.id) },
-                    label = { Text(b.name, fontSize = 9.5.sp, maxLines = 1) },
-                    colors = waterFilterChipColors()
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdminSpecialControlsCard(
-    permissions: Map<String, List<String>>,
-    onPermissionsChanged: (Map<String, List<String>>) -> Unit,
-    restrictToOwnDataOnly: Boolean = false,
-    onRestrictOwnDataChanged: (Boolean) -> Unit = {},
-    restrictToTodayOnly: Boolean = false,
-    onRestrictTodayOnlyChanged: (Boolean) -> Unit = {}
-) {
-    val canChangeRates = PermissionAction.EDIT.name in permissions[AppModule.CUSTOMER_RATES.name].orEmpty()
-    val canAddStock = PermissionAction.ADD.name in permissions[AppModule.BOTTLE_STOCK.name].orEmpty() ||
-        PermissionAction.ADD.name in permissions[AppModule.FACTORY_MATERIALS.name].orEmpty()
-    val canAddNewItems = PermissionAction.ADD.name in permissions[AppModule.NEW_ITEMS.name].orEmpty()
-
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.45f)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("admin_special_controls_card")
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Card Header Banner
-            Surface(
-                color = WaterNavyPrimary.copy(alpha = 0.06f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = WaterNavyPrimary,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.AdminPanelSettings,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Special Access Controls",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = WaterNavyPrimary
-                        )
-                        Text(
-                            text = "ایڈمن خصوصی اختیارات — ریٹ، اسٹاک اور ڈیٹا کنٹرول",
-                            fontSize = 9.sp,
-                            color = TextSecondaryDark
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Group 1: Operational Rights
-                Text(
-                    text = "OPERATIONAL RIGHTS",
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.7.sp,
-                    color = WaterBlueDeep
-                )
-
-                AdminControlToggleRow(
-                    icon = Icons.Default.PriceChange,
-                    title = "Change Customer Rates",
-                    subtitle = "گاہک کے بوتل ریٹ سیٹ یا تبدیل کرنے کی اجازت",
-                    checked = canChangeRates,
-                    onLabel = "ALLOWED",
-                    offLabel = "BLOCKED",
-                    tag = "toggle_ctrl_customer_rates",
-                    onCheckedChange = { allowed ->
-                        val next = permissions.toMutableMap()
-                        next[AppModule.CUSTOMER_RATES.name] = if (allowed) {
-                            listOf(PermissionAction.VIEW.name, PermissionAction.ADD.name, PermissionAction.EDIT.name)
-                        } else {
-                            listOf(PermissionAction.VIEW.name)
-                        }
-                        onPermissionsChanged(next)
-                    }
-                )
-
-                AdminControlToggleRow(
-                    icon = Icons.Default.Inventory2,
-                    title = "Add Stock (Bottles & Materials)",
-                    subtitle = "نیا بوتل یا فیکٹری میٹریل اسٹاک شامل کرنے کی اجازت",
-                    checked = canAddStock,
-                    onLabel = "ALLOWED",
-                    offLabel = "BLOCKED",
-                    tag = "toggle_ctrl_add_stock",
-                    onCheckedChange = { allowed ->
-                        val next = permissions.toMutableMap()
-                        val bottleActions = next[AppModule.BOTTLE_STOCK.name].orEmpty().toMutableSet()
-                        val matActions = next[AppModule.FACTORY_MATERIALS.name].orEmpty().toMutableSet()
-                        if (allowed) {
-                            bottleActions.add(PermissionAction.VIEW.name)
-                            bottleActions.add(PermissionAction.ADD.name)
-                            matActions.add(PermissionAction.VIEW.name)
-                            matActions.add(PermissionAction.ADD.name)
-                        } else {
-                            bottleActions.remove(PermissionAction.ADD.name)
-                            matActions.remove(PermissionAction.ADD.name)
-                        }
-                        next[AppModule.BOTTLE_STOCK.name] = bottleActions.toList()
-                        next[AppModule.FACTORY_MATERIALS.name] = matActions.toList()
-                        onPermissionsChanged(next)
-                    }
-                )
-
-                AdminControlToggleRow(
-                    icon = Icons.Default.AddCircleOutline,
-                    title = "Add New Items & Sizes",
-                    subtitle = "نیا بوتل سائز، آئٹم، میٹریل یا خرچہ کیٹیگری بنانے کی اجازت",
-                    checked = canAddNewItems,
-                    onLabel = "ALLOWED",
-                    offLabel = "BLOCKED",
-                    tag = "toggle_ctrl_new_items",
-                    onCheckedChange = { allowed ->
-                        val next = permissions.toMutableMap()
-                        next[AppModule.NEW_ITEMS.name] = if (allowed) {
-                            listOf(PermissionAction.VIEW.name, PermissionAction.ADD.name, PermissionAction.EDIT.name)
-                        } else {
-                            emptyList()
-                        }
-                        onPermissionsChanged(next)
-                    }
-                )
-
-                HorizontalDivider(color = BorderLight, modifier = Modifier.padding(vertical = 2.dp))
-
-                // Group 2: Data Privacy / Visibility Locks
-                Text(
-                    text = "DATA VISIBILITY LOCKS (ڈیٹا چھپانے کا کنٹرول)",
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.7.sp,
-                    color = WarningOrange
-                )
-
-                AdminControlToggleRow(
-                    icon = Icons.Default.PersonSearch,
-                    title = "Hide Other Users' Data (Own Only)",
-                    subtitle = "صرف اپنا ڈیٹا نظر آئے — دوسرے عملے کی انٹریز چھپ جائیں",
-                    checked = restrictToOwnDataOnly,
-                    onLabel = "LOCKED",
-                    offLabel = "ALL STAFF",
-                    activeColor = WarningOrange,
-                    tag = "toggle_ctrl_own_data_only",
-                    onCheckedChange = onRestrictOwnDataChanged
-                )
-
-                AdminControlToggleRow(
-                    icon = Icons.Default.Today,
-                    title = "Hide Past Days Data (Today Only)",
-                    subtitle = "صرف آج کا ڈیٹا نظر آئے — گزشتہ دنوں کا ریکارڈ چھپ جائے",
-                    checked = restrictToTodayOnly,
-                    onLabel = "TODAY ONLY",
-                    offLabel = "ALL DATES",
-                    activeColor = WarningOrange,
-                    tag = "toggle_ctrl_today_only",
-                    onCheckedChange = onRestrictTodayOnlyChanged
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdminControlToggleRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onLabel: String,
-    offLabel: String,
-    tag: String,
-    activeColor: Color = SuccessGreen,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (checked) activeColor.copy(alpha = 0.06f) else Color(0xFFF8FAFC),
-        border = BorderStroke(1.dp, if (checked) activeColor.copy(alpha = 0.35f) else BorderLight),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = if (checked) activeColor.copy(alpha = 0.16f) else Color(0xFFE2E8F0).copy(alpha = 0.6f),
-                modifier = Modifier.size(32.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = if (checked) activeColor else TextSecondaryDark,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = title,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = WaterNavyDark,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(5.dp),
-                        color = if (checked) activeColor.copy(alpha = 0.16f) else Color(0xFFE2E8F0)
-                    ) {
-                        Text(
-                            text = if (checked) onLabel else offLabel,
-                            fontSize = 7.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (checked) activeColor else TextSecondaryDark,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = subtitle,
-                    fontSize = 8.5.sp,
-                    color = TextSecondaryDark,
-                    lineHeight = 12.sp
-                )
-            }
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                modifier = Modifier.testTag(tag),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = activeColor,
-                    uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = Color(0xFFCBD5E1)
-                )
-            )
-        }
-    }
-}
-
-@Composable
-private fun PermissionMatrixEditor(
-    permissions: Map<String, List<String>>,
-    onPermissionsChanged: (Map<String, List<String>>) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val enabledModulesCount = remember(permissions) {
-        AppModule.entries.count { permissions[it.name].orEmpty().isNotEmpty() }
-    }
-
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, if (expanded) WaterNavyPrimary.copy(alpha = 0.45f) else BorderLight),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Collapsible Header Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = WaterSkyLight,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.GridView,
-                                contentDescription = null,
-                                tint = WaterNavyPrimary,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                    }
-                    Column {
-                        Text(
-                            text = "Granular Module Rights",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = WaterNavyPrimary
-                        )
-                        Text(
-                            text = "$enabledModulesCount / ${AppModule.entries.size} modules enabled • تفصیلی اختیارات",
-                            fontSize = 9.sp,
-                            color = TextSecondaryDark
-                        )
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = if (expanded) WaterNavyPrimary else WaterSkyLight
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = if (expanded) "Hide" else "Customize",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (expanded) Color.White else WaterNavyPrimary
-                        )
-                        Icon(
-                            imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = if (expanded) Color.White else WaterNavyPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-            }
-
-            if (expanded) {
-                HorizontalDivider(color = BorderLight)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFFF8FAFC))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AppModule.entries.forEach { module ->
-                        val currentActions = permissions[module.name].orEmpty().toSet()
-                        val isHidden = currentActions.isEmpty()
-                        val isFull = currentActions.size == PermissionAction.entries.size
-
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color.White,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isHidden) ErrorRed.copy(alpha = 0.25f) else BorderLight
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                // Module Name + Quick Presets (All | View | Off)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                        Text(
-                                            text = module.title,
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = if (isHidden) ErrorRed else WaterNavyDark,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = module.urduTitle,
-                                            fontSize = 8.5.sp,
-                                            color = TextSecondaryDark,
-                                            maxLines = 1
-                                        )
-                                    }
-
-                                    // Quick 1-Tap Presets: Full / View / Off
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        ModulePresetMiniBtn(
-                                            label = "Full",
-                                            selected = isFull,
-                                            activeColor = SuccessGreen,
-                                            onClick = {
-                                                val updated = permissions.toMutableMap()
-                                                updated[module.name] = PermissionAction.entries.map { it.name }
-                                                onPermissionsChanged(updated)
-                                            }
-                                        )
-                                        ModulePresetMiniBtn(
-                                            label = "View",
-                                            selected = currentActions == setOf(PermissionAction.VIEW.name),
-                                            activeColor = WaterNavyPrimary,
-                                            onClick = {
-                                                val updated = permissions.toMutableMap()
-                                                updated[module.name] = listOf(PermissionAction.VIEW.name)
-                                                onPermissionsChanged(updated)
-                                            }
-                                        )
-                                        ModulePresetMiniBtn(
-                                            label = "Off",
-                                            selected = isHidden,
-                                            activeColor = ErrorRed,
-                                            onClick = {
-                                                val updated = permissions.toMutableMap()
-                                                updated[module.name] = emptyList()
-                                                onPermissionsChanged(updated)
-                                            }
-                                        )
-                                    }
-                                }
-
-                                // Individual Action Pills
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    PermissionAction.entries.forEach { action ->
-                                        val checked = action.name in currentActions
-                                        val chipColor = when (action) {
-                                            PermissionAction.DELETE -> ErrorRed
-                                            PermissionAction.APPROVE -> SuccessGreen
-                                            PermissionAction.MANAGE -> Color(0xFF5E35B1)
-                                            else -> WaterNavyPrimary
-                                        }
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = if (checked) chipColor else Color(0xFFF1F5F9),
-                                            border = if (checked) null else BorderStroke(1.dp, BorderLight),
-                                            modifier = Modifier
-                                                .height(30.dp)
-                                                .clickable {
-                                                    val nextSet = when {
-                                                        checked && action == PermissionAction.VIEW -> emptySet()
-                                                        checked -> currentActions - action.name
-                                                        else -> currentActions + action.name + PermissionAction.VIEW.name
-                                                    }
-                                                    val updatedMap = permissions.toMutableMap()
-                                                    updatedMap[module.name] = nextSet.toList()
-                                                    onPermissionsChanged(updatedMap)
-                                                }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                            ) {
-                                                if (checked) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Check,
-                                                        contentDescription = null,
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(12.dp)
-                                                    )
-                                                }
-                                                Text(
-                                                    text = action.name.lowercase().replaceFirstChar { it.uppercase() },
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (checked) Color.White else TextSecondaryDark,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ModulePresetMiniBtn(
-    label: String,
-    selected: Boolean,
-    activeColor: Color,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = if (selected) activeColor else Color(0xFFF1F5F9),
-        border = if (selected) null else BorderStroke(1.dp, BorderLight),
-        modifier = Modifier
-            .height(24.dp)
-            .clickable(onClick = onClick)
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 7.dp)
-        ) {
-            Text(
-                text = label,
-                fontSize = 8.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = if (selected) Color.White else TextSecondaryDark,
-                maxLines = 1
             )
         }
     }

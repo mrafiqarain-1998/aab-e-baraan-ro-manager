@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.*
 import com.example.ui.components.AiAlertDetailDialog
 import com.example.ui.components.CompactDropdownField
+import com.example.ui.components.CompactFormTextField
 import com.example.ui.components.InlineAiRowIndicators
 import com.example.ui.components.MobileFormDialog
 import com.example.ui.components.aiAuditCardBorder
@@ -1399,48 +1400,29 @@ fun RefillBatchSingleUseDialog(
     ) {
         if (eligibleSizes.isEmpty()) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(9.dp),
                 color = WarningOrangeLight,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.WarningAmber, contentDescription = null, tint = WarningOrange, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "No single-use bottles currently have stock in In Use. Use 'Issue Bottle -> Issue to RO Plant' first.",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = WaterNavyPrimary
-                    )
-                }
-            }
-        } else if (!showConversionStep) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = SuccessGreenLight,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier.padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Info, contentDescription = null, tint = SuccessGreen, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.WarningAmber, contentDescription = null, tint = WarningOrange, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Showing single-use sizes with In Use stock only (In Use -> Plant Full).",
+                        text = "No single-use bottles currently have stock in In Use. Use 'Issue -> Bottle -> RO Plant' first.",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = WaterNavyPrimary
                     )
                 }
             }
-
+        } else if (!showConversionStep) {
+            // Compact Step 1: Bottle Size + Inline In-Use Pill, Qty + Date row, Notes
             CompactDropdownField(
                 label = "Single Time Bottle Size*",
-                selectedText = selectedSize?.name ?: "",
+                selectedText = selectedSize?.let { "${it.name} (In Use: $availableInUse)" } ?: "",
                 options = eligibleSizes,
                 optionLabel = { size ->
                     val inUseAvail = inventory.find { it.bottleSizeId == size.id }?.inUse ?: 0
@@ -1451,28 +1433,29 @@ fun RefillBatchSingleUseDialog(
             )
 
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(7.dp),
                 color = WarningOrangeLight,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "Available In Use Quantity: $availableInUse bottles",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = WarningOrange,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "In Use -> Plant Full",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextSecondaryDark
+                    )
+                    Text(
+                        text = "Available: $availableInUse btl",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = WarningOrange
+                    )
+                }
             }
-
-            OutlinedTextField(
-                value = quantity,
-                onValueChange = { quantity = it.filter { ch -> ch.isDigit() }; errorMsg = null },
-                label = { Text("Refill Quantity*", fontSize = 10.5.sp) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                isError = qtyInt > availableInUse,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("input_refill_batch_qty")
-            )
 
             val dialogContext = LocalContext.current
             val batchDateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
@@ -1481,182 +1464,230 @@ fun RefillBatchSingleUseDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
+                CompactFormTextField(
+                    value = quantity,
+                    onValueChange = { quantity = it.filter { ch -> ch.isDigit() }; errorMsg = null },
+                    label = "Refill Qty*",
+                    placeholder = "Max $availableInUse",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .testTag("input_refill_batch_qty")
+                )
+                CompactFormTextField(
                     value = date,
                     onValueChange = { date = it },
-                    label = { Text("Batch Date", fontSize = 10.5.sp) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = WaterSkyLight,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clickable {
-                            val cal = Calendar.getInstance()
-                            try {
-                                batchDateFmt.parse(date)?.let { cal.time = it }
-                            } catch (_: Exception) {}
-                            DatePickerDialog(
-                                dialogContext,
-                                { _, y, m, d ->
-                                    val picked = Calendar.getInstance().apply { set(y, m, d) }
-                                    date = batchDateFmt.format(picked.time)
-                                },
-                                cal.get(Calendar.YEAR),
-                                cal.get(Calendar.MONTH),
-                                cal.get(Calendar.DAY_OF_MONTH)
-                            ).show()
+                    label = "Batch Date",
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                val cal = Calendar.getInstance()
+                                try {
+                                    batchDateFmt.parse(date)?.let { cal.time = it }
+                                } catch (_: Exception) {}
+                                DatePickerDialog(
+                                    dialogContext,
+                                    { _, y, m, d ->
+                                        val picked = Calendar.getInstance().apply { set(y, m, d) }
+                                        date = batchDateFmt.format(picked.time)
+                                    },
+                                    cal.get(Calendar.YEAR),
+                                    cal.get(Calendar.MONTH),
+                                    cal.get(Calendar.DAY_OF_MONTH)
+                                ).show()
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.CalendarMonth,
+                                contentDescription = "Select Batch Date",
+                                tint = WaterNavyPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Default.CalendarMonth,
-                            contentDescription = "Select Batch Date",
-                            tint = WaterNavyPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
+                    },
+                    modifier = Modifier.weight(1.1f)
+                )
             }
 
-            OutlinedTextField(
+            CompactFormTextField(
                 value = notes,
                 onValueChange = { notes = it },
-                label = { Text("Batch Note / Operator", fontSize = 10.5.sp) },
-                singleLine = true,
+                label = "Batch Note / Operator",
+                placeholder = "Optional note",
                 modifier = Modifier.fillMaxWidth()
             )
         } else {
-            // STEP 2: PACKET / CARTON CONVERSION
+            // Compact Step 2: Pack Size (single 4-col row), Container + Damaged Qty row, Loose toggle, Preview
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = WaterSkyLight,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                    Text(
-                        text = "${selectedSize?.name}: Converting $qtyInt bottles from In Use",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = WaterNavyPrimary
-                    )
-                    if (variantPreviewName.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Pack Name: $variantPreviewName",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = WaterBlueDeep
+                            text = "${selectedSize?.name} • $qtyInt Btl",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = WaterNavyPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (variantPreviewName.isNotBlank()) {
+                            Text(
+                                text = variantPreviewName,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = WaterBlueDeep,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.White
+                    ) {
+                        Text(
+                            text = if (selectedPacketSize <= 1) "Single" else "$selectedPacketSize/Pack",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = WaterNavyPrimary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
 
-            // Packet vs Carton Checkboxes (only applicable when qty > 1; qty = 1 saves as single Bottle without Packet)
-            if (selectedPacketSize > 1) {
-                Text("Convert Into*", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PackContainerType.values().forEach { type ->
-                        val checked = selectedContainerType == type
-                        Surface(
-                            onClick = { selectedContainerType = type },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (checked) WaterSkyLight else Color(0xFFF8FAFC),
-                            border = BorderStroke(1.dp, if (checked) WaterNavyPrimary else BorderLight),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("checkbox_container_${type.name.lowercase()}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { selectedContainerType = type },
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = type.label,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = WaterNavyPrimary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = SuccessGreenLight.copy(alpha = 0.6f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Single Bottle (Qty 1): Saved directly as Bottle — no Packet label attached.",
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SuccessGreen,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
+            // Single-row compact pack size selector (1, 6, 12, 24)
             Text(
-                text = if (selectedPacketSize <= 1) "Select Bottle Qty Per Unit*" else "Select ${selectedContainerType.label} Size*",
-                fontSize = 10.5.sp,
+                text = if (selectedPacketSize <= 1) "Bottles Per Unit*" else "${selectedContainerType.label} Size*",
+                fontSize = 9.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = WaterNavyPrimary
             )
-            val packetOptions = listOf(1 to "1 Bottle", 6 to "6 Bottles", 12 to "12 Bottles", 24 to "24 Bottles")
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                packetOptions.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            val packetOptions = listOf(1 to "1 Btl", 6 to "6 Btl", 12 to "12 Btl", 24 to "24 Btl")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                packetOptions.forEach { (packSize, label) ->
+                    val selected = selectedPacketSize == packSize
+                    Surface(
+                        onClick = { selectedPacketSize = packSize; errorMsg = null },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (selected) WaterNavyPrimary else Color(0xFFF8FAFC),
+                        border = BorderStroke(1.dp, if (selected) WaterNavyPrimary else BorderLight),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .testTag("chip_packet_$packSize")
                     ) {
-                        pair.forEach { (packSize, label) ->
-                            val selected = selectedPacketSize == packSize
-                            FilterChip(
-                                selected = selected,
-                                onClick = { selectedPacketSize = packSize; errorMsg = null },
-                                colors = waterFilterChipColors(),
-                                label = {
-                                    Text(
-                                        text = label,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("chip_packet_$packSize")
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (selected) Color.White else WaterNavyPrimary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                 }
             }
 
-            OutlinedTextField(
-                value = damagedQtyText,
-                onValueChange = { damagedQtyText = it.filter { ch -> ch.isDigit() }; errorMsg = null },
-                label = { Text("Damaged / Lost Bottle Quantity", fontSize = 10.5.sp) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                isError = !isDamagedValid || damagedInt > qtyInt,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("input_refill_damaged_qty")
-            )
+            // Smart 2-column row: Packet/Carton toggle + Damaged Qty
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (selectedPacketSize > 1) {
+                    Row(
+                        modifier = Modifier.weight(1.15f),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        PackContainerType.values().forEach { type ->
+                            val checked = selectedContainerType == type
+                            Surface(
+                                onClick = { selectedContainerType = type },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (checked) WaterSkyLight else Color(0xFFF8FAFC),
+                                border = BorderStroke(1.dp, if (checked) WaterNavyPrimary else BorderLight),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .testTag("checkbox_container_${type.name.lowercase()}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    if (checked) {
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = WaterNavyPrimary,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(2.dp))
+                                    }
+                                    Text(
+                                        text = type.label,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = WaterNavyPrimary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = SuccessGreenLight.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .weight(1.15f)
+                            .height(40.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        ) {
+                            Text(
+                                text = "Saved as Single Bottle",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SuccessGreen,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
 
-            // Return Loose Bottles back to In Use Checkbox (only relevant when pack size > 1)
+                CompactFormTextField(
+                    value = damagedQtyText,
+                    onValueChange = { damagedQtyText = it.filter { ch -> ch.isDigit() }; errorMsg = null },
+                    label = "Damaged Qty",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .weight(0.85f)
+                        .testTag("input_refill_damaged_qty")
+                )
+            }
+
+            // Compact Return Loose Bottles Toggle
             if (selectedPacketSize > 1) {
                 Surface(
                     onClick = { returnLooseToInUse = !returnLooseToInUse },
@@ -1668,82 +1699,74 @@ fun RefillBatchSingleUseDialog(
                         .testTag("checkbox_return_loose_inuse")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Checkbox(
                             checked = returnLooseToInUse,
                             onCheckedChange = { returnLooseToInUse = it },
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Return Loose Bottles to In Use Stock",
-                                fontSize = 10.5.sp,
+                                text = "Return Loose ($remainingLooseBottles btl) to In Use",
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = WaterNavyPrimary
                             )
                             Text(
-                                text = if (returnLooseToInUse) {
-                                    "$remainingLooseBottles loose bottle(s) will return to In Use; only complete ${selectedContainerType.label}s go to Plant Full."
-                                } else {
-                                    "$remainingLooseBottles loose bottle(s) will stay in Plant Full separately."
-                                },
-                                fontSize = 9.sp,
-                                color = TextSecondaryDark
+                                text = if (returnLooseToInUse) "Only complete ${selectedContainerType.label}s go to Plant Full"
+                                else "Loose bottles stay in Plant Full separately",
+                                fontSize = 8.5.sp,
+                                color = TextSecondaryDark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
 
-            // Live Calculation Preview Card
+            // Compact Conversion Preview Strip
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(9.dp),
                 color = SuccessGreenLight,
                 border = BorderStroke(0.5.dp, SuccessGreen.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Conversion Calculation Preview", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, color = WaterNavyPrimary)
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Usable Filled Bottles:", fontSize = 10.sp, color = TextSecondaryDark)
-                        Text("$usableBottles bottles", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Usable: $usableBottles btl", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
                         Text(
-                            text = if (selectedPacketSize <= 1) "Ready Bottles (Plant Full):" else "Complete ${selectedContainerType.label}s ($selectedPacketSize/pack):",
+                            text = if (selectedPacketSize <= 1) "Ready: $completePackets Btl" else "Ready: $completePackets ${selectedContainerType.label} ($packedBottles Btl)",
                             fontSize = 10.sp,
-                            color = TextSecondaryDark
-                        )
-                        Text(
-                            text = if (selectedPacketSize <= 1) "$completePackets Bottle" else "$completePackets ${selectedContainerType.label} ($packedBottles Btl)",
-                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = SuccessGreen
                         )
                     }
-                    if (selectedPacketSize > 1) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(
-                                if (returnLooseToInUse) "Loose -> Back to In Use:" else "Remaining Loose -> Full:",
-                                fontSize = 10.sp,
-                                color = TextSecondaryDark
-                            )
-                            Text("$remainingLooseBottles bottles", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = WaterBlueDeep)
-                        }
-                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Damaged / Lost Bottles:", fontSize = 10.sp, color = TextSecondaryDark)
-                        Text("$damagedInt bottles", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = if (damagedInt > 0) ErrorRed else TextSecondaryDark)
+                        Text(
+                            text = if (selectedPacketSize > 1) {
+                                if (returnLooseToInUse) "Loose -> In Use: $remainingLooseBottles" else "Loose -> Full: $remainingLooseBottles"
+                            } else "Loose: 0",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = WaterBlueDeep
+                        )
+                        Text(
+                            text = "Damaged: $damagedInt",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (damagedInt > 0) ErrorRed else TextSecondaryDark
+                        )
                     }
                 }
             }
         }
 
         if (errorMsg != null) {
-            Text(errorMsg!!, color = ErrorRed, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            Text(errorMsg!!, color = ErrorRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1986,80 +2009,96 @@ fun BottleSizeFormDialog(
             }
         }
     ) {
-        OutlinedTextField(
-            value = bottleName,
-            onValueChange = { bottleName = it; errorMsg = null },
-            label = { Text("1. Bottle Name*", fontSize = 10.5.sp) },
-            placeholder = { Text("e.g. 19 Litre Bottle", fontSize = 11.sp) },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("input_bottle_name")
-        )
+        // Row 1: Bottle Name + Capacity (L)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CompactFormTextField(
+                value = bottleName,
+                onValueChange = { bottleName = it; errorMsg = null },
+                label = "Bottle Name*",
+                placeholder = "e.g. 19L Bottle",
+                modifier = Modifier
+                    .weight(1.4f)
+                    .testTag("input_bottle_name")
+            )
+            CompactFormTextField(
+                value = capacity,
+                onValueChange = { capacity = it; errorMsg = null },
+                label = "Capacity (L)*",
+                placeholder = "19",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(0.7f)
+            )
+        }
 
-        OutlinedTextField(
-            value = capacity,
-            onValueChange = { capacity = it; errorMsg = null },
-            label = { Text("2. Capacity (Litres)*", fontSize = 10.5.sp) },
-            placeholder = { Text("e.g. 19", fontSize = 11.sp) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
+        // Row 2: Refill Price + Purchase Cost
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CompactFormTextField(
+                value = fillingPrice,
+                onValueChange = { fillingPrice = it },
+                label = "Refill Price (Rs.)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f)
+            )
+            CompactFormTextField(
+                value = purchaseCost,
+                onValueChange = { purchaseCost = it },
+                label = "Purchase Cost (Rs.)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f)
+            )
+        }
 
-        CompactDropdownField(
-            label = "3. Usage Type*",
-            selectedText = usageType.shortLabel,
-            options = usageOptions,
-            optionLabel = { it.shortLabel },
-            onOptionSelected = { usageType = it }
-        )
+        // Row 3: Security Deposit + UOM
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CompactFormTextField(
+                value = securityDeposit,
+                onValueChange = { securityDeposit = it },
+                label = "Deposit (Rs.)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f)
+            )
+            CompactFormTextField(
+                value = uom,
+                onValueChange = { uom = it },
+                label = "UOM*",
+                modifier = Modifier.weight(0.85f)
+            )
+        }
 
-        OutlinedTextField(
-            value = fillingPrice,
-            onValueChange = { fillingPrice = it },
-            label = { Text("4. Filling / Refilling Price (Rs.)", fontSize = 10.5.sp) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        OutlinedTextField(
-            value = purchaseCost,
-            onValueChange = { purchaseCost = it },
-            label = { Text("5. Purchase Cost (Rs.)", fontSize = 10.5.sp) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        OutlinedTextField(
-            value = securityDeposit,
-            onValueChange = { securityDeposit = it },
-            label = { Text("6. Security Deposit (Rs.)", fontSize = 10.5.sp) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        OutlinedTextField(
-            value = uom,
-            onValueChange = { uom = it },
-            label = { Text("7. UOM*", fontSize = 10.5.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        CompactDropdownField(
-            label = "8. Category (from Expenses)",
-            selectedText = categoryName.ifBlank { "Uncategorized (Select new category)" },
-            options = categoryOptions,
-            optionLabel = { it },
-            onOptionSelected = { categoryName = it }
-        )
+        // Row 4: Usage Type + Category (aligned side-by-side dropdowns)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CompactDropdownField(
+                label = "Usage Type*",
+                selectedText = usageType.shortLabel,
+                options = usageOptions,
+                optionLabel = { it.shortLabel },
+                onOptionSelected = { usageType = it },
+                modifier = Modifier.weight(1f)
+            )
+            CompactDropdownField(
+                label = "Category",
+                selectedText = categoryName.ifBlank { "Uncategorized" },
+                options = categoryOptions,
+                optionLabel = { it },
+                onOptionSelected = { categoryName = it },
+                modifier = Modifier.weight(1f)
+            )
+        }
 
         if (errorMsg != null) {
-            Text(errorMsg!!, color = ErrorRed, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            Text(errorMsg!!, color = ErrorRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

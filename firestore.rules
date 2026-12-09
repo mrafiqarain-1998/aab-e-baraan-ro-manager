@@ -488,10 +488,12 @@ service cloud.firestore {
       return hasAccessMetadata(data) &&
              data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
              data.customerId is string && data.customerId.size() >= 1 && data.customerId.size() <= 128 &&
-             data.totalAmount is number &&
+             data.totalAmount is number && data.totalAmount >= 0 &&
              optStr(data, 'invoiceNumber', 64) &&
              optStr(data, 'status', 40) &&
-             optNum(data, 'balanceDue');
+             optNum(data, 'balanceDue') &&
+             (!('balanceDue' in data) || data.balanceDue >= 0) &&
+             (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0));
     }
 
     function isValidExpense(data) {
@@ -765,9 +767,14 @@ service cloud.firestore {
       allow create: if isValidId(invoiceId) && isValidInvoice(incoming()) &&
                        canCreate2(incoming(), ['DELIVERIES', ['ADD', 'MANAGE']], ['PAYMENTS_BALANCES', ['ADD', 'MANAGE']]);
       allow update: if isValidId(invoiceId) && isValidInvoice(incoming()) &&
-                       canUpdate2(existing(), incoming(),
-                         ['DELIVERIES', ['EDIT', 'APPROVE', 'MANAGE']],
-                         ['PAYMENTS_BALANCES', ['ADD', 'EDIT', 'APPROVE', 'MANAGE']]);
+                       (
+                         canUpdate1(existing(), incoming(), ['DELIVERIES', ['EDIT', 'APPROVE', 'MANAGE']]) ||
+                         (
+                           canUpdate1(existing(), incoming(), ['PAYMENTS_BALANCES', ['ADD', 'EDIT', 'APPROVE', 'MANAGE']]) &&
+                           incoming().totalAmount == existing().totalAmount &&
+                           incoming().customerId == existing().customerId
+                         )
+                       );
       allow delete: if isValidId(invoiceId) && canDelete1(existing(), ['DELIVERIES', ['DELETE', 'MANAGE']]);
     }
 
@@ -967,10 +974,12 @@ service cloud.firestore {
     match /plantWorkers/{workerId} {
       allow get, list: if canRead2(existing(), 'STAFF_MANAGEMENT', 'EXPENSES');
       allow create: if isValidId(workerId) && isValidMaterialOrCostingRecord(incoming()) &&
+                       (!('monthlySalary' in incoming()) || (incoming().monthlySalary is number && incoming().monthlySalary >= 0)) &&
                        canCreate2(incoming(), ['STAFF_MANAGEMENT', ['ADD', 'MANAGE']], ['EXPENSES', ['ADD', 'MANAGE']]);
       allow update: if isValidId(workerId) && isValidMaterialOrCostingRecord(incoming()) &&
-                       canUpdate2(existing(), incoming(), ['STAFF_MANAGEMENT', ['EDIT', 'MANAGE']], ['EXPENSES', ['EDIT', 'MANAGE']]);
-      allow delete: if isValidId(workerId) && canDelete2(existing(), ['STAFF_MANAGEMENT', ['DELETE', 'MANAGE']], ['EXPENSES', ['DELETE', 'MANAGE']]);
+                       (!('monthlySalary' in incoming()) || (incoming().monthlySalary is number && incoming().monthlySalary >= 0)) &&
+                       canUpdate1(existing(), incoming(), ['STAFF_MANAGEMENT', ['EDIT', 'MANAGE']]);
+      allow delete: if isValidId(workerId) && canDelete1(existing(), ['STAFF_MANAGEMENT', ['DELETE', 'MANAGE']]);
     }
 
     match /cashClosings/{closingId} {

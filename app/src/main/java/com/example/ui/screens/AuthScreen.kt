@@ -63,19 +63,46 @@ fun AuthScreen(
                     listOf(WaterNavyDark, WaterNavyPrimary, WaterBlueDeep)
                 )
             )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
     ) {
-        Column(
+        // Subtle RO Water Plant Blueprint Background Watermark
+        Image(
+            painter = painterResource(id = R.drawable.img_ro_plant_watermark),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = 0.24f,
+            modifier = Modifier.fillMaxSize()
+        )
+        // Soft navy scrim so foreground logo & login card maintain crisp high contrast
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 440.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            WaterNavyDark.copy(alpha = 0.42f),
+                            WaterNavyPrimary.copy(alpha = 0.28f),
+                            WaterNavyDark.copy(alpha = 0.48f)
+                        )
+                    )
+                )
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 440.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
             // Official Aab e Baraan Brand Logo Card (matched to 1393:1129 intrinsic aspect ratio)
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -471,6 +498,7 @@ fun AuthScreen(
                     }
                 }
             }
+        }
         }
     }
 

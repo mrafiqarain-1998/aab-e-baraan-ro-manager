@@ -2422,10 +2422,92 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         _aiChatMessages.value = emptyList()
     }
 
+    private var aiUsageDayKey: String = ""
+    private var aiRequestsTodayCount: Int = 0
+    private var lastAiRequestTimestampMs: Long = 0L
+
+    fun canUseAiAdvisor(): Boolean {
+        val user = currentUser.value
+        return user.isSuperAdmin ||
+            user.role == UserRole.ADMIN ||
+            hasPermission(AppModule.REPORTS, PermissionAction.VIEW) ||
+            hasPermission(AppModule.DASHBOARD, PermissionAction.VIEW)
+    }
+
+    private fun checkAndRecordAiQuota(language: AiLanguage): String? {
+        if (!canUseAiAdvisor()) {
+            return if (language == AiLanguage.ROMAN_URDU) {
+                "AI Advisor use karne ke liye Dashboard ya Reports permission zaroori hai."
+            } else {
+                "Dashboard or Reports permission is required to use AI Advisor."
+            }
+        }
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastAiRequestTimestampMs in 0L..3_000L) {
+            return if (language == AiLanguage.ROMAN_URDU) {
+                "Barae meharbani 3 seconds intezar kar ke agla sawal poochain."
+            } else {
+                "Please wait a few seconds before sending another AI request."
+            }
+        }
+        val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
+        if (aiUsageDayKey != todayKey) {
+            aiUsageDayKey = todayKey
+            aiRequestsTodayCount = 0
+        }
+        val dailyLimit = if (currentUser.value.isSuperAdmin || currentUser.value.role == UserRole.ADMIN) 100 else 40
+        if (aiRequestsTodayCount >= dailyLimit) {
+            return if (language == AiLanguage.ROMAN_URDU) {
+                "Aaj ki AI usage limit ($dailyLimit sawalat) mukammal ho chuki hai. Kal dobara try karein."
+            } else {
+                "Daily AI request limit ($dailyLimit) reached. Please try again tomorrow."
+            }
+        }
+        lastAiRequestTimestampMs = nowMs
+        aiRequestsTodayCount += 1
+        return null
+    }
+
+    private fun buildAuthorizedAiSnapshot(today: String, settings: AiSettings): String {
+        val isAdminUser = currentUser.value.isSuperAdmin || currentUser.value.role == UserRole.ADMIN
+        val includeCustomers = isAdminUser || hasPermission(AppModule.CUSTOMERS, PermissionAction.VIEW)
+        val includeDeliveries = isAdminUser || hasPermission(AppModule.DELIVERIES, PermissionAction.VIEW)
+        val includePaymentsAndCash = isAdminUser ||
+            hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.VIEW) ||
+            hasPermission(AppModule.REPORTS, PermissionAction.VIEW)
+        val includeExpenses = isAdminUser || hasPermission(AppModule.EXPENSES, PermissionAction.VIEW)
+        val includeInventory = isAdminUser ||
+            hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.VIEW) ||
+            hasPermission(AppModule.FACTORY_MATERIALS, PermissionAction.VIEW)
+
+        return com.example.ai.OnlineAiAdvisorService.buildCompactSnapshot(
+            todayDateStr = today,
+            customers = if (includeCustomers) repository.customers.value else emptyList(),
+            deliveries = if (includeDeliveries) repository.deliveries.value else emptyList(),
+            payments = if (includePaymentsAndCash) repository.payments.value else emptyList(),
+            expenses = if (includeExpenses) repository.expenses.value else emptyList(),
+            todayCashSummary = if (includePaymentsAndCash) repository.getDailyCashSummary(today) else CashClosingSummary(),
+            inventory = if (includeInventory) repository.inventory.value else emptyList(),
+            factoryMaterials = if (includeInventory) repository.factoryMaterials.value else emptyList(),
+            offlineAlerts = offlineAiAlerts.value,
+            customRulesCount = settings.customKeywordRules.size + settings.customerCycleOverrides.size + settings.ignoredExceptions.size,
+            includeCustomers = includeCustomers,
+            includeDeliveries = includeDeliveries,
+            includePaymentsAndCash = includePaymentsAndCash,
+            includeExpenses = includeExpenses,
+            includeInventory = includeInventory
+        )
+    }
+
     fun sendAiChatMessage(question: String) {
-        val trimmed = question.trim()
+        val trimmed = com.example.ai.OnlineAiAdvisorService.sanitizePromptInput(question)
         if (trimmed.isBlank() || _isAiChatStreaming.value) return
         val settings = aiSettings.value
+        val quotaError = checkAndRecordAiQuota(settings.language)
+        if (quotaError != null) {
+            _userFeedbackMessage.value = quotaError
+            return
+        }
         val userMsg = AiChatMessage(
             id = "u_${System.currentTimeMillis()}",
             isUser = true,
@@ -2444,18 +2526,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             try {
                 val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                val snapshot = com.example.ai.OnlineAiAdvisorService.buildCompactSnapshot(
-                    todayDateStr = today,
-                    customers = repository.customers.value,
-                    deliveries = repository.deliveries.value,
-                    payments = repository.payments.value,
-                    expenses = repository.expenses.value,
-                    todayCashSummary = repository.getDailyCashSummary(today),
-                    inventory = repository.inventory.value,
-                    factoryMaterials = repository.factoryMaterials.value,
-                    offlineAlerts = offlineAiAlerts.value,
-                    customRulesCount = settings.customKeywordRules.size + settings.customerCycleOverrides.size + settings.ignoredExceptions.size
-                )
+                val snapshot = buildAuthorizedAiSnapshot(today, settings)
                 val result = onlineAiAdvisor.streamChatReply(
                     settings = settings,
                     businessSnapshot = snapshot,
@@ -2502,21 +2573,15 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             )
             return
         }
+        val quotaError = checkAndRecordAiQuota(settings.language)
+        if (quotaError != null) {
+            _onlineAiState.value = OnlineAiState.Error(quotaError)
+            return
+        }
         viewModelScope.launch {
             _onlineAiState.value = OnlineAiState.Loading
             val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-            val snapshot = com.example.ai.OnlineAiAdvisorService.buildCompactSnapshot(
-                todayDateStr = today,
-                customers = repository.customers.value,
-                deliveries = repository.deliveries.value,
-                payments = repository.payments.value,
-                expenses = repository.expenses.value,
-                todayCashSummary = repository.getDailyCashSummary(today),
-                inventory = repository.inventory.value,
-                factoryMaterials = repository.factoryMaterials.value,
-                offlineAlerts = offlineAiAlerts.value,
-                customRulesCount = settings.customKeywordRules.size + settings.customerCycleOverrides.size + settings.ignoredExceptions.size
-            )
+            val snapshot = buildAuthorizedAiSnapshot(today, settings)
             _onlineAiState.value = onlineAiAdvisor.runDeepAnalysis(settings, snapshot)
         }
     }

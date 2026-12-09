@@ -336,3 +336,91 @@ test("Login endpoint enforces rate limiting after 5 failed attempts", async () =
   assert.equal(sixth.status, 429);
   assert.equal(sixth.body.errorCode, "RATE_LIMITED");
 });
+
+test("Security hardening blocks delegated manager role escalation, self-edit, cross-plant toggle, and weak passwords", async () => {
+  const db = createInMemoryFirestore();
+  const auth = createMockAuth({
+    "admin-token": { uid: "admin_uid_01", email: "mrafiqarain1998@gmail.com", email_verified: true },
+    "manager-token": { uid: "staff_mgr_01", email: "mgr@plant.com", email_verified: true },
+  });
+  const core = createAuthCore({ db, auth });
+
+  await core.dispatch("POST", "/admin/bootstrap", { authorization: "Bearer admin-token" }, { plantId: DEFAULT_PLANT_ID });
+
+  // Create delegated non-Admin manager with STAFF_MANAGEMENT.MANAGE on plant_main
+  const mgrCreated = await core.dispatch(
+    "POST",
+    "/staff/create",
+    { authorization: "Bearer admin-token" },
+    {
+      id: "staff_mgr_01",
+      uid: "staff_mgr_01",
+      username: "manager1",
+      password: "StrongPassword1!",
+      name: "Plant Manager",
+      googleEmail: "mgr@plant.com",
+      role: "INCHARGE",
+      plantId: DEFAULT_PLANT_ID,
+      permissions: { STAFF_MANAGEMENT: ["VIEW", "MANAGE"] },
+    }
+  );
+  assert.equal(mgrCreated.status, 200);
+
+  // Create staff on a separate branch
+  const branch2Staff = await core.dispatch(
+    "POST",
+    "/staff/create",
+    { authorization: "Bearer admin-token" },
+    {
+      id: "staff_branch2_01",
+      uid: "staff_branch2_01",
+      username: "branch2user",
+      password: "StrongPassword2!",
+      name: "Branch 2 User",
+      role: "INCHARGE",
+      plantId: "plant_branch_2",
+    }
+  );
+  assert.equal(branch2Staff.status, 200);
+
+  // 1. Weak 4-char password rejected
+  const weakPwd = await core.dispatch(
+    "POST",
+    "/staff/create",
+    { authorization: "Bearer admin-token" },
+    { username: "weakuser", password: "1234", name: "Weak User" }
+  );
+  assert.equal(weakPwd.status, 400);
+  assert.equal(weakPwd.body.errorCode, "INVALID_INPUT");
+
+  // 2. Delegated non-Admin manager cannot create an ADMIN account
+  const escCreate = await core.dispatch(
+    "POST",
+    "/staff/create",
+    { authorization: "Bearer manager-token" },
+    { username: "rogueadmin", password: "StrongPassword9!", name: "Rogue", role: "ADMIN", plantId: DEFAULT_PLANT_ID }
+  );
+  assert.equal(escCreate.status, 403);
+  assert.equal(escCreate.body.errorCode, "ROLE_ESCALATION_DENIED");
+
+  // 3. Delegated manager cannot self-modify own role/permissions
+  const selfEsc = await core.dispatch(
+    "POST",
+    "/staff/update",
+    { authorization: "Bearer manager-token" },
+    { uid: "staff_mgr_01", role: "ADMIN", plantId: DEFAULT_PLANT_ID }
+  );
+  assert.equal(selfEsc.status, 403);
+  assert.equal(selfEsc.body.errorCode, "SELF_MODIFICATION_DENIED");
+
+  // 4. Delegated manager cannot toggle active on staff from another plant
+  const crossPlantToggle = await core.dispatch(
+    "POST",
+    "/staff/toggle-active",
+    { authorization: "Bearer manager-token" },
+    { uid: "staff_branch2_01", active: false }
+  );
+  assert.equal(crossPlantToggle.status, 403);
+  assert.equal(crossPlantToggle.body.errorCode, "PLANT_ISOLATION_VIOLATION");
+});
+

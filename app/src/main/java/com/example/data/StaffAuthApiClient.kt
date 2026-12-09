@@ -54,7 +54,14 @@ class StaffAuthApiClient {
 
     fun isConfigured(): Boolean {
         val base = getEffectiveBaseUrl()
-        return base.startsWith("https://") || base.startsWith("http://")
+        if (base.startsWith("https://")) return true
+        // Allow localhost HTTP only in debug builds or Robolectric unit tests
+        val isLocalDebug = BuildConfig.DEBUG && (
+            base.startsWith("http://127.0.0.1") ||
+                base.startsWith("http://localhost") ||
+                base.startsWith("http://10.0.2.2")
+            )
+        return isLocalDebug
     }
 
     private fun isRobolectricWithoutOverride(): Boolean {

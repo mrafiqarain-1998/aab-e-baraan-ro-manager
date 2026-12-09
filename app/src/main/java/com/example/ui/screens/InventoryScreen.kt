@@ -20,10 +20,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppModule
 import com.example.model.PermissionAction
-import com.example.ui.screens.stockcost.BottleStockSubTab
 import com.example.ui.screens.stockcost.CostingSubTab
-import com.example.ui.screens.stockcost.OtherMaterialStockSubTab
-import com.example.ui.screens.stockcost.StaffManagementSubTab
+import com.example.ui.screens.stockcost.UnifiedStockSubTab
 import com.example.ui.theme.*
 import com.example.viewmodel.WaterPlantViewModel
 
@@ -33,10 +31,8 @@ enum class StockCostSubTab(
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val adminOnly: Boolean = false
 ) {
-    BOTTLE_STOCK("Bottles", "بوتل اسٹاک", Icons.Default.WaterDrop),
-    OTHER_MATERIALS("Materials", "دیگر سامان", Icons.Default.Category),
-    COSTING("Costing", "لاگت و منافع", Icons.Default.MonetizationOn, adminOnly = true),
-    STAFF("Staff", "عملہ", Icons.Default.Badge)
+    STOCK("Stock", "اسٹاک", Icons.Default.Inventory2),
+    COSTING("Costing", "لاگت و منافع", Icons.Default.MonetizationOn, adminOnly = true)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -58,8 +54,6 @@ fun InventoryScreen(
     val canViewMaterials = viewModel.hasPermission(AppModule.FACTORY_MATERIALS, PermissionAction.VIEW)
     val canViewCosting = viewModel.hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.EDIT) ||
         viewModel.hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.MANAGE)
-    val canViewStaffTab = viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.VIEW)
-    val canManageSizes = viewModel.hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.MANAGE)
 
     val canAddNewItem = viewModel.hasPermission(AppModule.NEW_ITEMS, PermissionAction.ADD)
     val canAddStock = viewModel.hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.ADD) ||
@@ -68,16 +62,14 @@ fun InventoryScreen(
     var showUnifiedAddItemDialog by remember { mutableStateOf(false) }
     var showUnifiedAddStockDialog by remember { mutableStateOf(false) }
 
-    val availableTabs = remember(currentUser, canViewBottles, canViewMaterials, canViewCosting, canViewStaffTab) {
+    val availableTabs = remember(currentUser, canViewBottles, canViewMaterials, canViewCosting) {
         buildList {
-            if (canViewBottles) add(StockCostSubTab.BOTTLE_STOCK)
-            if (canViewMaterials) add(StockCostSubTab.OTHER_MATERIALS)
+            if (canViewBottles || canViewMaterials) add(StockCostSubTab.STOCK)
             if (canViewCosting) add(StockCostSubTab.COSTING)
-            if (canViewStaffTab) add(StockCostSubTab.STAFF)
         }
     }
 
-    var activeTab by remember { mutableStateOf(availableTabs.firstOrNull() ?: StockCostSubTab.BOTTLE_STOCK) }
+    var activeTab by remember { mutableStateOf(availableTabs.firstOrNull() ?: StockCostSubTab.STOCK) }
 
     LaunchedEffect(availableTabs) {
         if (availableTabs.isNotEmpty() && activeTab !in availableTabs) {
@@ -95,13 +87,13 @@ fun InventoryScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Compact Stock & Cost main bar with unified Add Item, Add Stock & Sizes buttons
+                // Clean Stock & Cost header bar (action buttons moved inside unified Stock tab)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.Start
                 ) {
                     Surface(
                         color = Color.White.copy(alpha = 0.12f),
@@ -128,104 +120,9 @@ fun InventoryScreen(
                             )
                         }
                     }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        if (canAddNewItem) {
-                            Surface(
-                                onClick = { showUnifiedAddItemDialog = true },
-                                color = WaterSkyButton,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.testTag("main_stock_add_item_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AddBox,
-                                        contentDescription = "Add Item",
-                                        tint = WaterSkyButtonContent,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = "Add Item",
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = WaterSkyButtonContent,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-
-                        if (canAddStock) {
-                            Surface(
-                                onClick = { showUnifiedAddStockDialog = true },
-                                color = SuccessGreen,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.testTag("main_stock_add_stock_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AddShoppingCart,
-                                        contentDescription = "Add Stock",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = "Add Stock",
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-
-                        if (canManageSizes) {
-                            Surface(
-                                onClick = onManageSizesClick,
-                                color = WaterCyanBright.copy(alpha = 0.2f),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.testTag("manage_bottle_sizes_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Tune,
-                                        contentDescription = "Manage Sizes",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = "Sizes",
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
 
-                // Sub-tabs Segmented Bar (Single-line compact tabs)
+                // Sub-tabs Segmented Bar (Merged Stock | Costing)
                 TabRow(
                     selectedTabIndex = availableTabs.indexOf(activeTab).coerceAtLeast(0),
                     containerColor = WaterNavyPrimary,
@@ -284,36 +181,25 @@ fun InventoryScreen(
                 .background(Color(0xFFF8FAFC))
         ) {
             key(tabReselectCounter) {
-            when (activeTab) {
-                StockCostSubTab.BOTTLE_STOCK -> {
-                    BottleStockSubTab(
-                        viewModel = viewModel,
-                        isAdmin = viewModel.hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.EDIT) ||
-                            viewModel.hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.DELETE)
-                    )
+                when (activeTab) {
+                    StockCostSubTab.STOCK -> {
+                        UnifiedStockSubTab(
+                            viewModel = viewModel,
+                            canViewBottles = canViewBottles,
+                            canViewMaterials = canViewMaterials,
+                            canAddNewItem = canAddNewItem,
+                            canAddStock = canAddStock,
+                            onAddItemClick = { showUnifiedAddItemDialog = true },
+                            onAddStockClick = { showUnifiedAddStockDialog = true }
+                        )
+                    }
+                    StockCostSubTab.COSTING -> {
+                        CostingSubTab(
+                            viewModel = viewModel,
+                            isAdmin = canViewCosting
+                        )
+                    }
                 }
-                StockCostSubTab.OTHER_MATERIALS -> {
-                    OtherMaterialStockSubTab(
-                        viewModel = viewModel,
-                        isAdmin = viewModel.hasPermission(AppModule.FACTORY_MATERIALS, PermissionAction.EDIT) ||
-                            viewModel.hasPermission(AppModule.FACTORY_MATERIALS, PermissionAction.DELETE)
-                    )
-                }
-                StockCostSubTab.COSTING -> {
-                    CostingSubTab(
-                        viewModel = viewModel,
-                        isAdmin = canViewCosting
-                    )
-                }
-                StockCostSubTab.STAFF -> {
-                    StaffManagementSubTab(
-                        viewModel = viewModel,
-                        isAdmin = viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.ADD) ||
-                            viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.EDIT) ||
-                            viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)
-                    )
-                }
-            }
             }
         }
     }

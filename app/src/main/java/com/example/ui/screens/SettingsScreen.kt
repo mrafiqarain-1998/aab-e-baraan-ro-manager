@@ -51,7 +51,7 @@ private enum class SettingsPage(val title: String, val subtitle: String = "") {
     NOTIFICATIONS_UPDATES("Notifications & Updates", "Alerts & automatic app updates"),
     SYNC("Cloud Sync & App Updates", "Real-time cloud sync & APK updates"),
     BACKUP("Backup & Excel Export", "Export filtered Excel & restore"),
-    USERS("Users & Permissions", "Staff accounts, roles & access rights"),
+    USERS("Staff & User Permission", "User accounts, plant staff & access rights"),
     PLANT_ADMIN("Plant Administration", "Bottle rates, audit log & approvals")
 }
 
@@ -340,8 +340,8 @@ fun SettingsScreen(
                                         icon = Icons.Default.ManageAccounts,
                                         iconBgColor = Color(0xFFE0F2FE),
                                         iconTint = WaterNavyPrimary,
-                                        title = "Users & Permissions",
-                                        subtitle = "Staff accounts, roles & granular rights",
+                                        title = "Staff & User Permission",
+                                        subtitle = "User accounts, plant staff & access rights",
                                         onClick = { pushPage(SettingsPage.USERS) },
                                         testTag = "settings_row_users"
                                     )

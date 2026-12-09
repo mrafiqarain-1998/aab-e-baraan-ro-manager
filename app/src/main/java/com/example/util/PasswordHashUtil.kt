@@ -13,7 +13,7 @@ import javax.crypto.spec.PBEKeySpec
 object PasswordHashUtil {
 
     private const val ALGORITHM = "PBKDF2WithHmacSHA256"
-    private const val ITERATIONS = 10_000
+    private const val ITERATIONS = 120_000
     private const val KEY_LENGTH_BITS = 256
     private const val SALT_BYTES = 16
 
@@ -42,7 +42,7 @@ object PasswordHashUtil {
         return try {
             val parts = expectedHash.split('$')
             val actualHash = if (parts.size == 3 && parts[0] == "pbkdf2_sha256") {
-                val iters = parts[1].toIntOrNull()?.coerceIn(1_000, 200_000) ?: ITERATIONS
+                val iters = parts[1].toIntOrNull()?.coerceIn(1_000, 600_000) ?: ITERATIONS
                 val spec = PBEKeySpec(password.toCharArray(), salt.toByteArray(Charsets.UTF_8), iters, KEY_LENGTH_BITS)
                 try {
                     val factory = SecretKeyFactory.getInstance(ALGORITHM)

@@ -252,9 +252,9 @@ function createAuthCore({
     }
     let decoded;
     try {
-      decoded = await auth.verifyIdToken(token);
+      decoded = await auth.verifyIdToken(token, true);
     } catch {
-      return { errorStatus: 401, errorCode: "INVALID_TOKEN", message: "Invalid or expired Firebase ID token" };
+      return { errorStatus: 401, errorCode: "INVALID_TOKEN", message: "Invalid, expired, or revoked Firebase ID token" };
     }
 
     const superAdmin = isSuperAdminToken(decoded);
@@ -519,10 +519,19 @@ function createAuthCore({
 
     const cleanUser = normalizeUsername(body.username);
     const rawPassword = String(body.password || "");
-    if (!cleanUser || rawPassword.length < 4) {
+    if (!cleanUser || rawPassword.length < 6) {
       return {
         status: 400,
-        body: { ok: false, errorCode: "INVALID_INPUT", message: "Username and password (>=4 chars) required." },
+        body: { ok: false, errorCode: "INVALID_INPUT", message: "Username and password (>=6 chars) required." },
+      };
+    }
+
+    const requestedRole = String(body.role || "INCHARGE").trim().toUpperCase();
+    const callerIsAdmin = caller.superAdmin || caller.profile?.role === "ADMIN";
+    if (!callerIsAdmin && requestedRole === "ADMIN") {
+      return {
+        status: 403,
+        body: { ok: false, errorCode: "ROLE_ESCALATION_DENIED", message: "Only Admin can create ADMIN accounts." },
       };
     }
 
@@ -613,13 +622,28 @@ function createAuthCore({
 
     const existingSnap = await db.collection("staffUsers").doc(uid).get();
     const existing = existingSnap.exists ? existingSnap.data() : null;
+    if (!caller.superAdmin && (uid === caller.decoded.uid || existing?.uid === caller.decoded.uid)) {
+      return {
+        status: 403,
+        body: { ok: false, errorCode: "SELF_MODIFICATION_DENIED", message: "Staff cannot modify their own role or permissions." },
+      };
+    }
     if (existing && (existing.isSuperAdmin === true || existing.id === "user_admin_01")) {
-      if (body.active === false || String(body.role || "ADMIN").toUpperCase() !== "ADMIN") {
+      if (!caller.superAdmin || body.active === false || String(body.role || "ADMIN").toUpperCase() !== "ADMIN") {
         return {
           status: 403,
           body: { ok: false, errorCode: "SUPER_ADMIN_PROTECTED", message: "Super Admin cannot be demoted or deactivated." },
         };
       }
+    }
+
+    const callerIsAdmin = caller.superAdmin || caller.profile?.role === "ADMIN";
+    const nextRole = String(body.role || existing?.role || "INCHARGE").trim().toUpperCase();
+    if (!callerIsAdmin && (existing?.role === "ADMIN" || nextRole === "ADMIN")) {
+      return {
+        status: 403,
+        body: { ok: false, errorCode: "ROLE_ESCALATION_DENIED", message: "Only Admin can assign or modify ADMIN accounts." },
+      };
     }
 
     const targetPlantId = String(body.plantId || body.defaultBranchId || existing?.plantId || DEFAULT_PLANT_ID);
@@ -678,10 +702,10 @@ function createAuthCore({
 
     const uid = String(body.uid || "").trim();
     const newPassword = String(body.newPassword || "");
-    if (!isValidId(uid) || newPassword.length < 4) {
+    if (!isValidId(uid) || newPassword.length < 6) {
       return {
         status: 400,
-        body: { ok: false, errorCode: "INVALID_INPUT", message: "Valid uid and newPassword (>=4 chars) required." },
+        body: { ok: false, errorCode: "INVALID_INPUT", message: "Valid uid and newPassword (>=6 chars) required." },
       };
     }
 
@@ -689,6 +713,13 @@ function createAuthCore({
     const staff = staffSnap.exists ? staffSnap.data() : null;
     if (!staff) {
       return { status: 404, body: { ok: false, errorCode: "NOT_FOUND", message: "Staff user not found." } };
+    }
+    const callerIsAdmin = caller.superAdmin || caller.profile?.role === "ADMIN";
+    if ((staff.isSuperAdmin === true || staff.id === "user_admin_01") && !caller.superAdmin) {
+      return { status: 403, body: { ok: false, errorCode: "SUPER_ADMIN_PROTECTED", message: "Only Super Admin can reset Super Admin password." } };
+    }
+    if (!callerIsAdmin && staff.role === "ADMIN") {
+      return { status: 403, body: { ok: false, errorCode: "ROLE_ESCALATION_DENIED", message: "Only Admin can reset an ADMIN password." } };
     }
     if (!caller.superAdmin && caller.profile && !staffHasAccessToPlant(caller.profile, staff.plantId)) {
       return {
@@ -820,6 +851,25 @@ function createAuthCore({
         body: { ok: false, errorCode: "SUPER_ADMIN_PROTECTED", message: "Super Admin cannot be deactivated." },
       };
     }
+    if (!caller.superAdmin && uid === caller.decoded.uid) {
+      return {
+        status: 403,
+        body: { ok: false, errorCode: "SELF_MODIFICATION_DENIED", message: "Staff cannot toggle their own active status." },
+      };
+    }
+    const callerIsAdmin = caller.superAdmin || caller.profile?.role === "ADMIN";
+    if (!callerIsAdmin && staff.role === "ADMIN") {
+      return {
+        status: 403,
+        body: { ok: false, errorCode: "ROLE_ESCALATION_DENIED", message: "Only Admin can change active status of an ADMIN account." },
+      };
+    }
+    if (!caller.superAdmin && caller.profile && !staffHasAccessToPlant(caller.profile, staff.plantId)) {
+      return {
+        status: 403,
+        body: { ok: false, errorCode: "PLANT_ISOLATION_VIOLATION", message: "Cannot modify staff outside assigned plant." },
+      };
+    }
 
     const nextActive = typeof body.active === "boolean" ? body.active : !staff.active;
     const updated = { ...staff, active: nextActive, updatedAtMs: nowFn() };
@@ -865,10 +915,10 @@ function createAuthCore({
 
     const currentPassword = String(body.currentPassword || "");
     const newPassword = String(body.newPassword || "");
-    if (!currentPassword || newPassword.length < 4) {
+    if (!currentPassword || newPassword.length < 6) {
       return {
         status: 400,
-        body: { ok: false, errorCode: "INVALID_INPUT", message: "Current and new password (>=4 chars) required." },
+        body: { ok: false, errorCode: "INVALID_INPUT", message: "Current and new password (>=6 chars) required." },
       };
     }
 
