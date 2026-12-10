@@ -15,6 +15,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.ai.OfflineAiRulesEngine
 import com.example.data.PlantDataStorage
+import com.example.model.Delivery
+import com.example.model.DeliveryStatus
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -38,6 +40,65 @@ object CashClosingReminderScheduler {
     private const val ALARM_REQUEST_CODE = 90421
     const val NOTIFICATION_ID_CASH_CLOSING = 90422
     private const val NOTIFIED_TYPE = "cash_closing_reminder"
+    private const val PROMISED_PAY_NOTIFIED_TYPE = "promised_payment_due"
+
+    /**
+     * Pure helper: returns all non-cancelled credit/partial deliveries whose scheduled payment date
+     * is today or overdue (YYYY-MM-DD <= todayIso) and still have an unpaid balance.
+     */
+    fun findDeliveriesDueForPaymentReminder(
+        deliveries: List<Delivery>,
+        todayIso: String
+    ): List<Delivery> {
+        if (todayIso.isBlank()) return emptyList()
+        return deliveries.filter { del ->
+            val dueDate = del.promisedPaymentDate.trim()
+            val remaining = (del.totalAmount - del.paymentCollected).coerceAtLeast(0.0)
+            del.status != DeliveryStatus.CANCELLED &&
+                dueDate.length == 10 &&
+                dueDate <= todayIso &&
+                remaining > 0.01
+        }
+    }
+
+    /**
+     * Checks locally stored deliveries for scheduled payment dates due today or overdue,
+     * firing a reminder notification once per (deliveryId, promisedPaymentDate) pair.
+     * Rescheduling to a new date creates a new key so the user gets reminded again on the new date.
+     */
+    fun checkAndNotifyDuePromisedPayments(context: Context): Int {
+        val appCtx = context.applicationContext
+        if (!TransactionNotificationHelper.isNotificationsEnabled(appCtx)) return 0
+        return try {
+            val storage = PlantDataStorage(appCtx)
+            val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val deliveries = storage.loadDeliveries() ?: emptyList()
+            val dueList = findDeliveriesDueForPaymentReminder(deliveries, todayStr)
+            var postedCount = 0
+            dueList.forEach { del ->
+                val reminderKey = "${del.id}_${del.promisedPaymentDate.trim()}"
+                if (!TransactionNotificationHelper.isAlreadyNotified(appCtx, PROMISED_PAY_NOTIFIED_TYPE, reminderKey)) {
+                    val remaining = (del.totalAmount - del.paymentCollected).coerceAtLeast(0.0)
+                    val posted = TransactionNotificationHelper.postPromisedPaymentDueNotification(
+                        context = appCtx,
+                        deliveryId = del.id,
+                        deliveryNumber = del.deliveryNumber,
+                        customerName = del.customerName.ifBlank { "Customer" },
+                        amountDue = remaining,
+                        promisedDate = del.promisedPaymentDate.trim()
+                    )
+                    if (posted) {
+                        TransactionNotificationHelper.markAlreadyNotified(appCtx, PROMISED_PAY_NOTIFIED_TYPE, reminderKey)
+                        postedCount++
+                    }
+                }
+            }
+            postedCount
+        } catch (e: Exception) {
+            Log.w(TAG, "Promised payment reminder check failed: ${e.message}")
+            0
+        }
+    }
 
     /**
      * Pure helper: returns true only when current time has reached/passed the configured
@@ -220,9 +281,11 @@ object CashClosingReminderScheduler {
                     notified = true
                 }
             }
+            // Also check any customer credit/partial payments scheduled for today or overdue
+            val promisedPosted = checkAndNotifyDuePromisedPayments(appCtx)
             // Always ensure the next day's reminder is queued
             scheduleDailyReminder(appCtx)
-            notified
+            notified || promisedPosted > 0
         } catch (e: Exception) {
             Log.w(TAG, "Cash closing reminder check failed: ${e.message}")
             false

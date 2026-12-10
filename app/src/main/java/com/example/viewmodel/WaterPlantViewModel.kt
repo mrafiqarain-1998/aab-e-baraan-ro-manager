@@ -796,7 +796,8 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         deliveryDate: String? = null,
         discount: Double = 0.0,
         linkedOrderId: String = "",
-        linkedOrderNumber: String = ""
+        linkedOrderNumber: String = "",
+        promisedPaymentDate: String = ""
     ) {
         val (delNum, wasDuplicateBlocked) = repository.recordDeliveryGuarded(
             customerId = customerId,
@@ -809,7 +810,8 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             deliveryDate = deliveryDate,
             discount = discount,
             linkedOrderId = linkedOrderId,
-            linkedOrderNumber = linkedOrderNumber
+            linkedOrderNumber = linkedOrderNumber,
+            promisedPaymentDate = promisedPaymentDate
         )
         if (wasDuplicateBlocked) {
             _userFeedbackMessage.value = "Duplicate delivery blocked — $delNum was already recorded just now."
@@ -817,12 +819,18 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         }
         if (delNum.startsWith("DEL-")) {
             val orderSuffix = if (linkedOrderNumber.isNotBlank()) " (Order $linkedOrderNumber)" else ""
-            _userFeedbackMessage.value = "Delivery $delNum$orderSuffix recorded! Invoice generated."
+            val schedSuffix = if (promisedPaymentDate.isNotBlank()) " • Pay due $promisedPaymentDate" else ""
+            _userFeedbackMessage.value = "Delivery $delNum$orderSuffix recorded!$schedSuffix"
             val custName = repository.customers.value.firstOrNull { it.id == customerId }?.name.orEmpty()
             speakIfVoiceEnabled { speakDeliverySaved(custName) }
         } else {
             _userFeedbackMessage.value = delNum.ifBlank { "Unable to record delivery." }
         }
+    }
+
+    fun rescheduleDeliveryPaymentDate(deliveryId: String, newDate: String) {
+        val (_, msg) = repository.rescheduleDeliveryPaymentDate(deliveryId, newDate)
+        _userFeedbackMessage.value = msg
     }
 
     fun getUnpaidInvoicesForCustomer(customerId: String): List<Invoice> {

@@ -40,7 +40,7 @@ enum class SettingsSubTab(val label: String, val urduLabel: String, val icon: Im
 }
 
 private enum class SettingsPage(val title: String, val subtitle: String = "") {
-    HOME("Settings", "App preferences & controls"),
+    HOME("Other", "App preferences & controls"),
     AI_MENU("AI Engine & Smart Audit", "Hybrid offline + online monitoring"),
     AI_MASTER("Master Controls & Mode", "AI Engine & Smart Audit"),
     AI_ROLES("AI Roles & Visual Alerts", "AI Engine & Smart Audit"),
@@ -833,18 +833,6 @@ private fun PlantAdministrationSettingsPage(
     ) {
         AndroidSettingsGroupCard {
             var hasPrevious = false
-            if (canManageSizes) {
-                AndroidSettingsRow(
-                    icon = Icons.Default.Tune,
-                    iconBgColor = Color(0xFFE0F2FE),
-                    iconTint = WaterNavyPrimary,
-                    title = "Bottle Sizes & Default Rates",
-                    subtitle = "Bottle sizes, packs & default refill rates",
-                    onClick = onNavigateToBottleSizes,
-                    testTag = "settings_goto_bottle_sizes"
-                )
-                hasPrevious = true
-            }
             if (canViewAudit) {
                 if (hasPrevious) AndroidSettingsRowDivider()
                 AndroidSettingsRow(

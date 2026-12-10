@@ -257,6 +257,8 @@ fun NewDeliveryScreen(
     var isPayNowTab by remember { mutableStateOf(true) } // true = Pay Now, false = Credit
     var paymentMethod by remember { mutableStateOf(PaymentMethod.CASH) } // CASH or BANK_TRANSFER (Online)
     var immediatePaymentText by remember { mutableStateOf("") }
+    var promisedPaymentDate by remember { mutableStateOf("") }
+    var showPromisedDatePicker by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
     val deliverySubmitGuard = remember { AtomicBoolean(false) }
@@ -1493,6 +1495,93 @@ fun NewDeliveryScreen(
                             }
                         }
 
+                        // Schedule Payment Date whenever Credit (Udhaar) or Partial Payment leaves a balance due
+                        val remainingDueNow = (grandTotal - paidAmount).coerceAtLeast(0.0)
+                        if (remainingDueNow > 0.01) {
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = Color(0xFFFFFBEB),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, WarningOrange.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showPromisedDatePicker = true }
+                                    .testTag("schedule_payment_date_row")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(7.dp),
+                                        color = WarningOrange.copy(alpha = 0.16f),
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.CalendarMonth,
+                                                contentDescription = "Select Payment Date",
+                                                tint = WarningOrange,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Schedule Payment Date (ادائیگی کی تاریخ)",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = WaterNavyDark,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (promisedPaymentDate.isNotBlank()) {
+                                                "Due Rs. ${remainingDueNow.toInt()} • Reminder on $promisedPaymentDate"
+                                            } else {
+                                                "Tap calendar to set payment reminder date (Rs. ${remainingDueNow.toInt()} due)"
+                                            },
+                                            fontSize = 9.sp,
+                                            fontWeight = if (promisedPaymentDate.isNotBlank()) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (promisedPaymentDate.isNotBlank()) WarningOrange else TextSecondaryDark,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (promisedPaymentDate.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { promisedPaymentDate = "" },
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .testTag("clear_promised_date_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Clear Scheduled Date",
+                                                tint = TextSecondaryDark,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = WarningOrange
+                                        ) {
+                                            Text(
+                                                text = "Set Date",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Delivery Note
                         CompactFormTextField(
                             value = notes,
@@ -1547,7 +1636,8 @@ fun NewDeliveryScreen(
                                         deliveryDate = deliveryDate,
                                         discount = discountVal,
                                         linkedOrderId = linkedOrder?.id.orEmpty(),
-                                        linkedOrderNumber = linkedOrder?.orderNumber.orEmpty()
+                                        linkedOrderNumber = linkedOrder?.orderNumber.orEmpty(),
+                                        promisedPaymentDate = if ((grandTotal - paidAmount) > 0.01) promisedPaymentDate else ""
                                     )
                                     onDeliverySaved()
                                 } else {
@@ -1610,6 +1700,45 @@ fun NewDeliveryScreen(
             }
         ) {
             DatePicker(state = datePickerState)
+        }
+    }
+
+    // Calendar Material 3 DatePickerDialog for Scheduled Payment Date (Udhaar / Partial Payment)
+    if (showPromisedDatePicker) {
+        val initialPromisedMillis = remember(promisedPaymentDate) {
+            try {
+                if (promisedPaymentDate.isNotBlank()) {
+                    dateFormat.parse(promisedPaymentDate)?.time ?: System.currentTimeMillis()
+                } else {
+                    System.currentTimeMillis() + 86_400_000L // default tomorrow
+                }
+            } catch (_: Exception) {
+                System.currentTimeMillis()
+            }
+        }
+        val promisedPickerState = rememberDatePickerState(initialSelectedDateMillis = initialPromisedMillis)
+        DatePickerDialog(
+            onDismissRequest = { showPromisedDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        promisedPickerState.selectedDateMillis?.let { millis ->
+                            promisedPaymentDate = dateFormat.format(Date(millis))
+                        }
+                        showPromisedDatePicker = false
+                    },
+                    modifier = Modifier.testTag("confirm_promised_date_btn")
+                ) {
+                    Text("Set Date", fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPromisedDatePicker = false }) {
+                    Text("Cancel", color = TextSecondaryDark)
+                }
+            }
+        ) {
+            DatePicker(state = promisedPickerState)
         }
     }
 

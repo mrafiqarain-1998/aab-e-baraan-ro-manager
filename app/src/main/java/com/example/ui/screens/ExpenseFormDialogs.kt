@@ -2800,6 +2800,7 @@ fun ManageExpenseCategoriesDialog(
     var newCatUrdu by remember { mutableStateOf("") }
     var newCatType by remember { mutableStateOf(ExpenseType.OPEX) }
     var newCatIsInventory by remember { mutableStateOf(false) }
+    var showAllCategories by remember { mutableStateOf(false) }
     var categoryPendingDelete by remember { mutableStateOf<ExpenseCategory?>(null) }
 
     if (categoryPendingDelete != null) {
@@ -2912,70 +2913,124 @@ fun ManageExpenseCategoriesDialog(
             }
         }
 
-        Text("All Categories (${categories.size}):", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
-
-        categories.forEach { cat ->
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = Color.White,
-                border = BorderStroke(1.dp, BorderLight),
-                modifier = Modifier.fillMaxWidth()
+        // Collapsible Added Categories List (Wrapped / Closed by default)
+        Surface(
+            onClick = { showAllCategories = !showAllCategories },
+            shape = RoundedCornerShape(9.dp),
+            color = WaterSkyLight.copy(alpha = 0.65f),
+            border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.22f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("toggle_all_expense_categories")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = cat.name,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = WaterNavyDark,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = if (cat.isInventoryCategory) SuccessGreenLight else WaterSkyLight
-                            ) {
-                                Text(
-                                    text = if (cat.isInventoryCategory) "Inventory" else "Non-Inv",
-                                    fontSize = 7.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (cat.isInventoryCategory) SuccessGreen else WaterBlueDeep,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = if (cat.type == ExpenseType.CAPEX) WarningOrangeLight else Color(0xFFF1F5F9)
-                            ) {
-                                Text(
-                                    text = cat.type.name,
-                                    fontSize = 7.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (cat.type == ExpenseType.CAPEX) WarningOrange else TextSecondaryDark,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                )
-                            }
-                        }
-                        if (cat.urduName.isNotBlank()) {
-                            Text(cat.urduName, fontSize = 8.5.sp, color = TextSecondaryDark)
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Category,
+                        contentDescription = null,
+                        tint = WaterNavyPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Saved Categories (${categories.size})",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = WaterNavyPrimary
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = if (showAllCategories) "Hide" else "View",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = WaterNavyPrimary
+                    )
+                    Icon(
+                        imageVector = if (showAllCategories) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (showAllCategories) "Hide Categories" else "Show Categories",
+                        tint = WaterNavyPrimary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+        }
 
-                    IconButton(
-                        onClick = { categoryPendingDelete = cat },
-                        modifier = Modifier.size(28.dp)
+        if (showAllCategories) {
+            categories.forEach { cat ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, BorderLight),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = ErrorRed, modifier = Modifier.size(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = cat.name,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = WaterNavyDark,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = if (cat.isInventoryCategory) SuccessGreenLight else WaterSkyLight
+                                ) {
+                                    Text(
+                                        text = if (cat.isInventoryCategory) "Inventory" else "Non-Inv",
+                                        fontSize = 7.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (cat.isInventoryCategory) SuccessGreen else WaterBlueDeep,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = if (cat.type == ExpenseType.CAPEX) WarningOrangeLight else Color(0xFFF1F5F9)
+                                ) {
+                                    Text(
+                                        text = cat.type.name,
+                                        fontSize = 7.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (cat.type == ExpenseType.CAPEX) WarningOrange else TextSecondaryDark,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            if (cat.urduName.isNotBlank()) {
+                                Text(cat.urduName, fontSize = 8.5.sp, color = TextSecondaryDark)
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { categoryPendingDelete = cat },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = ErrorRed, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }

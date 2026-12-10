@@ -855,13 +855,16 @@ fun AabTopAppBar(
 @Composable
 fun MetricStatCard(
     title: String,
-    urduTitle: String,
+    urduTitle: String = "",
     value: String,
     icon: ImageVector,
     iconTint: Color = WaterAqua,
     cardBackground: Color = Color.White,
     modifier: Modifier = Modifier,
     badgeText: String? = null,
+    badgeLabel: String? = null,
+    badgeContainerColor: Color = WaterSkyLight,
+    badgeContentColor: Color = WaterNavyPrimary,
     onClick: (() -> Unit)? = null
 ) {
     Card(
@@ -897,17 +900,50 @@ fun MetricStatCard(
                 }
 
                 if (badgeText != null) {
+                    Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = WaterSkyLight
+                        color = badgeContainerColor,
+                        modifier = Modifier.widthIn(max = 112.dp)
                     ) {
-                        Text(
-                            text = badgeText,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = WaterNavyPrimary,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                        if (!badgeLabel.isNullOrBlank()) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                horizontalAlignment = Alignment.End
+                            ) {
+                                Text(
+                                    text = badgeLabel,
+                                    fontSize = 8.sp,
+                                    lineHeight = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeContentColor.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = badgeText,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = badgeContentColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = badgeText,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = badgeContentColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -916,26 +952,37 @@ fun MetricStatCard(
 
             Text(
                 text = value,
-                fontSize = 15.sp,
+                fontSize = 15.5.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = TextPrimaryDark
+                color = TextPrimaryDark,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
 
             Spacer(modifier = Modifier.height(2.dp))
 
             Text(
                 text = title,
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = TextSecondaryDark
+                color = TextSecondaryDark,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
 
-            Text(
-                text = urduTitle,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = TextMuted
-            )
+            if (urduTitle.isNotBlank()) {
+                Text(
+                    text = urduTitle,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextMuted,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

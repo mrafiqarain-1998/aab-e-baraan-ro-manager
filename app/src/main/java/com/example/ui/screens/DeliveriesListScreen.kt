@@ -127,6 +127,7 @@ fun DeliveriesListScreen(
     var deliveryToDelete by remember { mutableStateOf<Delivery?>(null) }
     var deliveryToEdit by remember { mutableStateOf<Delivery?>(null) }
     var deliveryForDirectPayment by remember { mutableStateOf<Delivery?>(null) }
+    var deliveryToReschedulePayment by remember { mutableStateOf<Delivery?>(null) }
     var previewPdfRequest by remember { mutableStateOf<PdfPreviewRequest?>(null) }
     var activeAiAlert by remember { mutableStateOf<AiAlertItem?>(null) }
     var quickActionDelivery by remember { mutableStateOf<Delivery?>(null) }
@@ -935,6 +936,12 @@ fun DeliveriesListScreen(
                             viewModel.markRecordSeen("delivery", delivery.id, delivery.lastEditedAt)
                             deliveryToDelete = it
                         },
+                        todayIso = todayStr,
+                        canReschedulePayment = isAdminUser || canEditDelivery || canReceivePayment,
+                        onReschedulePayment = {
+                            viewModel.markRecordSeen("delivery", delivery.id, delivery.lastEditedAt)
+                            deliveryToReschedulePayment = it
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -981,6 +988,19 @@ fun DeliveriesListScreen(
                     onClick = {
                         viewModel.markRecordSeen("delivery", qaDel.id, qaDel.lastEditedAt)
                         deliveryForDirectPayment = qaDel
+                    }
+                ),
+                QuickActionOption(
+                    id = "delivery_reschedule_pay",
+                    label = if (qaDel.promisedPaymentDate.isNotBlank()) "Reschedule Pay" else "Schedule Pay",
+                    urduLabel = "ادائیگی کی تاریخ",
+                    icon = Icons.Default.CalendarMonth,
+                    containerColor = WarningAmberLight,
+                    contentColor = WarningOrange,
+                    enabled = (isAdminUser || canEditDelivery || canReceivePayment) && qaOutstanding > 0.01,
+                    onClick = {
+                        viewModel.markRecordSeen("delivery", qaDel.id, qaDel.lastEditedAt)
+                        deliveryToReschedulePayment = qaDel
                     }
                 ),
                 QuickActionOption(
@@ -1579,6 +1599,71 @@ fun DeliveriesListScreen(
                     Text("Remaining Due:", fontSize = 10.5.sp, color = ErrorRed, fontWeight = FontWeight.Bold)
                     Text("Rs. ${outstandingBal.toInt()}", fontSize = 11.sp, color = ErrorRed, fontWeight = FontWeight.ExtraBold)
                 }
+
+                val isPayDateDueOrOverdue = del.promisedPaymentDate.isNotBlank() && del.promisedPaymentDate <= todayStr
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isPayDateDueOrOverdue) ErrorRedLight else WarningAmberLight,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPayDateDueOrOverdue) ErrorRed.copy(alpha = 0.45f) else WarningOrange.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CalendarMonth,
+                            contentDescription = "Scheduled Payment Date",
+                            tint = if (isPayDateDueOrOverdue) ErrorRed else WarningOrange,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (del.promisedPaymentDate.isNotBlank()) {
+                                    if (isPayDateDueOrOverdue) "Payment Due: ${del.promisedPaymentDate}" else "Scheduled Pay: ${del.promisedPaymentDate}"
+                                } else {
+                                    "Payment Date Not Scheduled"
+                                },
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isPayDateDueOrOverdue) ErrorRed else WaterNavyDark
+                            )
+                            Text(
+                                text = if (isPayDateDueOrOverdue) {
+                                    "Aaj payment due hai — receive karein ya new date set karein"
+                                } else if (del.promisedPaymentDate.isNotBlank()) {
+                                    "Reminder notification is date par aayegi"
+                                } else {
+                                    "Calendar se payment ki date schedule karein"
+                                },
+                                fontSize = 8.5.sp,
+                                color = TextSecondaryDark
+                            )
+                        }
+                        if (isAdminUser || canEditDelivery || canReceivePayment) {
+                            Surface(
+                                onClick = { deliveryToReschedulePayment = del },
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (isPayDateDueOrOverdue) ErrorRed else WarningOrange,
+                                modifier = Modifier.testTag("detail_reschedule_payment_btn")
+                            ) {
+                                Text(
+                                    text = if (del.promisedPaymentDate.isNotBlank()) "Reschedule" else "Set Date",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             if (del.notes.isNotBlank()) {
@@ -1661,6 +1746,59 @@ fun DeliveriesListScreen(
                 deliveryForDirectPayment = null
             }
         )
+    }
+
+    // Calendar DatePickerDialog to Schedule / Reschedule Credit Payment Date
+    if (deliveryToReschedulePayment != null) {
+        val targetDel = deliveryToReschedulePayment!!
+        val initialMillis = remember(targetDel.id, targetDel.promisedPaymentDate) {
+            try {
+                if (targetDel.promisedPaymentDate.isNotBlank()) {
+                    dateFormat.parse(targetDel.promisedPaymentDate)?.time ?: System.currentTimeMillis()
+                } else {
+                    System.currentTimeMillis() + 86_400_000L
+                }
+            } catch (_: Exception) {
+                System.currentTimeMillis()
+            }
+        }
+        val reschedulePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { deliveryToReschedulePayment = null },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        reschedulePickerState.selectedDateMillis?.let { millis ->
+                            val newDate = dateFormat.format(Date(millis))
+                            viewModel.rescheduleDeliveryPaymentDate(targetDel.id, newDate)
+                        }
+                        deliveryToReschedulePayment = null
+                    },
+                    modifier = Modifier.testTag("confirm_reschedule_payment_date_btn")
+                ) {
+                    Text("Save Date", fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (targetDel.promisedPaymentDate.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                viewModel.rescheduleDeliveryPaymentDate(targetDel.id, "")
+                                deliveryToReschedulePayment = null
+                            }
+                        ) {
+                            Text("Clear", color = ErrorRed, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    TextButton(onClick = { deliveryToReschedulePayment = null }) {
+                        Text("Cancel", color = TextSecondaryDark)
+                    }
+                }
+            }
+        ) {
+            DatePicker(state = reschedulePickerState)
+        }
     }
 
     previewPdfRequest?.let { req ->
@@ -2359,6 +2497,9 @@ private fun DeliveryCardItem(
     onReceivePayment: (Delivery) -> Unit,
     onEdit: (Delivery) -> Unit,
     onDelete: (Delivery) -> Unit,
+    todayIso: String = "",
+    canReschedulePayment: Boolean = false,
+    onReschedulePayment: (Delivery) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val remainingDue = (delivery.totalAmount - delivery.paymentCollected).coerceAtLeast(0.0)
@@ -2603,6 +2744,63 @@ private fun DeliveryCardItem(
                                     maxLines = 1,
                                     softWrap = false
                                 )
+                            }
+                        }
+                    }
+
+                    if (isCredit) {
+                        val hasScheduled = delivery.promisedPaymentDate.isNotBlank()
+                        val isDueNow = hasScheduled && todayIso.isNotBlank() && delivery.promisedPaymentDate <= todayIso
+                        if (hasScheduled || canReschedulePayment) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = when {
+                                    isDueNow -> ErrorRedLight
+                                    hasScheduled -> WarningAmberLight
+                                    else -> WaterSkyLight.copy(alpha = 0.7f)
+                                },
+                                modifier = Modifier
+                                    .then(
+                                        if (canReschedulePayment) {
+                                            Modifier.clickable { onReschedulePayment(delivery) }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .testTag("badge_delivery_pay_schedule_${delivery.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CalendarMonth,
+                                        contentDescription = "Scheduled Payment",
+                                        tint = when {
+                                            isDueNow -> ErrorRed
+                                            hasScheduled -> WarningOrange
+                                            else -> WaterNavyPrimary
+                                        },
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                    Text(
+                                        text = when {
+                                            isDueNow -> "Due ${delivery.promisedPaymentDate}"
+                                            hasScheduled -> "Pay ${delivery.promisedPaymentDate}"
+                                            else -> "Schedule Pay"
+                                        },
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = when {
+                                            isDueNow -> ErrorRed
+                                            hasScheduled -> WarningOrange
+                                            else -> WaterNavyPrimary
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }

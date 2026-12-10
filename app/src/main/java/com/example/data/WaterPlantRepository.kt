@@ -3072,7 +3072,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
     }
 
     fun cancelCustomerOrder(orderId: String): Pair<Boolean, String> {
-        if (!hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.DELETE)) {
+        val isAdminUser = _currentUser.value.role == UserRole.ADMIN || _currentUser.value.isSuperAdmin
+        if (!isAdminUser && !hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.DELETE)) {
             return false to "You do not have permission to cancel orders"
         }
         synchronized(mutationLock) {
@@ -3154,7 +3155,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
         discount: Double = 0.0,
         allowDuplicate: Boolean = false,
         linkedOrderId: String = "",
-        linkedOrderNumber: String = ""
+        linkedOrderNumber: String = "",
+        promisedPaymentDate: String = ""
     ): String {
         return recordDeliveryGuarded(
             customerId = customerId,
@@ -3168,7 +3170,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
             discount = discount,
             allowDuplicate = allowDuplicate,
             linkedOrderId = linkedOrderId,
-            linkedOrderNumber = linkedOrderNumber
+            linkedOrderNumber = linkedOrderNumber,
+            promisedPaymentDate = promisedPaymentDate
         ).first
     }
 
@@ -3190,7 +3193,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
         discount: Double = 0.0,
         allowDuplicate: Boolean = false,
         linkedOrderId: String = "",
-        linkedOrderNumber: String = ""
+        linkedOrderNumber: String = "",
+        promisedPaymentDate: String = ""
     ): Pair<String, Boolean> {
         if (!hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)) {
             val msg = if (_currentUser.value.role == UserRole.VIEW_ONLY) {
@@ -3261,6 +3265,11 @@ class WaterPlantRepository private constructor(private val context: Context) {
             val invNumber = "INV-${_invoices.value.size + 101}"
 
             return withSyncAction("Delivery $delNumber • ${customer.name}") {
+            val effectivePromisedDate = if ((totalAmount - immediatePaymentAmount) > 0.01) {
+                promisedPaymentDate.trim()
+            } else {
+                ""
+            }
             val delivery = Delivery(
                 id = delId,
                 deliveryNumber = delNumber,
@@ -3289,7 +3298,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 createdByUid = _currentUser.value.id.ifBlank { _currentUser.value.uid },
                 viewedBy = listOfNotNull(buildCurrentUserViewEntry()),
                 linkedOrderId = linkedOrderId,
-                linkedOrderNumber = linkedOrderNumber
+                linkedOrderNumber = linkedOrderNumber,
+                promisedPaymentDate = effectivePromisedDate
             )
             _deliveries.value = listOf(delivery) + _deliveries.value
             markRecordSeen("delivery", delId)
@@ -3314,7 +3324,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 customerName = customer.name,
                 deliveryId = delId,
                 date = effectiveDate,
-                dueDate = effectiveDate,
+                dueDate = effectivePromisedDate.ifBlank { effectiveDate },
                 totalAmount = totalAmount,
                 paidAmount = invoicePaid,
                 balanceDue = invoiceBalance,
@@ -3474,7 +3484,63 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 NotificationSeverity.SUCCESS
             )
 
+            if (effectivePromisedDate.isNotBlank()) {
+                com.example.util.CashClosingReminderScheduler.checkAndNotifyDuePromisedPayments(context.applicationContext)
+            }
+
             Pair(delNumber, false)
+            }
+        }
+    }
+
+    /**
+     * Schedules or reschedules the promised payment date (YYYY-MM-DD) for a credit/partial delivery.
+     * Pass blank [newDate] to clear the schedule. Updates linked invoice dueDate and syncs to RTDB.
+     */
+    fun rescheduleDeliveryPaymentDate(deliveryId: String, newDate: String): Pair<Boolean, String> {
+        val canSchedule = _currentUser.value.role == UserRole.ADMIN ||
+            _currentUser.value.isSuperAdmin ||
+            hasPermission(AppModule.DELIVERIES, PermissionAction.EDIT) ||
+            hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.ADD)
+        if (!canSchedule) {
+            return Pair(false, "You do not have permission to reschedule payment dates.")
+        }
+        synchronized(mutationLock) {
+            val existing = _deliveries.value.find { it.id == deliveryId }
+                ?: return Pair(false, "Delivery not found.")
+            val remaining = (existing.totalAmount - existing.paymentCollected).coerceAtLeast(0.0)
+            if (remaining <= 0.01) {
+                return Pair(false, "This delivery is already fully paid.")
+            }
+            val cleanDate = newDate.trim()
+            val updatedDelivery = existing.copy(promisedPaymentDate = cleanDate)
+            return withSyncAction("Payment Schedule • ${existing.customerName}") {
+                _deliveries.value = _deliveries.value.map { if (it.id == deliveryId) updatedDelivery else it }
+                storage.saveDeliveries(_deliveries.value)
+                syncDocument("deliveries", deliveryId, updatedDelivery)
+
+                val linkedInvoice = _invoices.value.find { it.id == existing.invoiceId || it.deliveryId == deliveryId }
+                if (linkedInvoice != null) {
+                    val updatedInv = linkedInvoice.copy(dueDate = cleanDate.ifBlank { existing.date })
+                    _invoices.value = _invoices.value.map { if (it.id == linkedInvoice.id) updatedInv else it }
+                    storage.saveInvoices(_invoices.value)
+                    syncDocument("invoices", linkedInvoice.id, updatedInv)
+                }
+
+                appendAuditLog(
+                    AuditActionType.UPDATE,
+                    AppModule.DELIVERIES,
+                    deliveryId,
+                    "${existing.deliveryNumber} • ${existing.customerName}",
+                    previousValue = existing.promisedPaymentDate.ifBlank { "Unscheduled" },
+                    updatedValue = cleanDate.ifBlank { "Cleared" }
+                )
+                if (cleanDate.isNotBlank()) {
+                    com.example.util.CashClosingReminderScheduler.checkAndNotifyDuePromisedPayments(context.applicationContext)
+                    Pair(true, "Payment scheduled for $cleanDate (${existing.customerName}).")
+                } else {
+                    Pair(true, "Payment schedule cleared.")
+                }
             }
         }
     }

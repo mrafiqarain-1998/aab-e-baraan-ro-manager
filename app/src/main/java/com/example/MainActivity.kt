@@ -39,7 +39,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.util.AppHaptics
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -82,25 +84,26 @@ enum class AppScreen(
     val title: String,
     val urduTitle: String,
     val icon: ImageVector,
-    val accentColor: Color = WaterNavyPrimary
+    val accentColor: Color = WaterNavyPrimary,
+    val softBgColor: Color = Color(0xFFEFF6FF)
 ) {
-    DASHBOARD("Dashboard", "ڈیش بورڈ", Icons.Default.Dashboard, Color(0xFF1D4ED8)),
-    DELIVERIES("Deliveries", "ترسیلات", Icons.Default.LocalShipping, Color(0xFF0D9488)),
-    CUSTOMERS("Customers", "گاہک", Icons.Default.People, Color(0xFF7C3AED)),
-    STOCK("Stock & Cost", "اسٹاک و لاگت", Icons.Default.Inventory2, Color(0xFF059669)),
-    SETTINGS("Settings", "سیٹنگز", Icons.Default.Settings, Color(0xFFD97706)),
-    CASH_CLOSING("Cash Closing", "کیش بندش", Icons.Default.PointOfSale, Color(0xFF0284C7)),
-    EXPENSES("Expenses", "اخراجات", Icons.Default.ReceiptLong, Color(0xFFE11D48)),
-    REPORTS("Reports", "رپورٹ", Icons.Default.Assessment, Color(0xFF2563EB)),
-    NEW_DELIVERY("New Delivery", "نئی ڈیلیوری", Icons.Default.AddShoppingCart, Color(0xFF0D9488)),
-    RECEIVE_PAYMENT("Receive Payment", "وصولی", Icons.Default.Payments, Color(0xFF059669)),
-    CUSTOMER_DETAIL("Customer Details", "گاہک کھاتہ", Icons.Default.Person, Color(0xFF7C3AED)),
-    BOTTLE_SIZES("Bottle Sizes & Rates", "سائز و ریٹ", Icons.Default.Tune, Color(0xFF059669)),
-    USER_MANAGEMENT("Staff Login Accounts", "عملہ لاگ ان", Icons.Default.AdminPanelSettings, Color(0xFFD97706)),
-    BACKUP_RESTORE("Backup & Restore", "بیک اپ اور بحالی", Icons.Default.CloudSync, Color(0xFF0284C7)),
-    AUDIT_HISTORY("Audit Trail", "آڈٹ ریکارڈ", Icons.Default.History, Color(0xFF4F46E5)),
-    SYNC_CENTER("Sync & Updates", "سنک اور اپڈیٹس", Icons.Default.CloudDone, Color(0xFF0284C7)),
-    APPROVALS("Approvals", "منظوریاں", Icons.Default.FactCheck, Color(0xFFEA580C))
+    DASHBOARD("Dashboard", "ڈیش بورڈ", Icons.Default.Dashboard, Color(0xFF1D4ED8), Color(0xFFEFF6FF)),
+    DELIVERIES("Deliveries", "ترسیلات", Icons.Default.LocalShipping, Color(0xFF0D9488), Color(0xFFF0FDFA)),
+    CUSTOMERS("Customers", "گاہک", Icons.Default.People, Color(0xFF7C3AED), Color(0xFFF5F3FF)),
+    STOCK("Stock & Cost", "اسٹاک و لاگت", Icons.Default.Inventory2, Color(0xFF059669), Color(0xFFECFDF5)),
+    SETTINGS("Other", "دیگر", Icons.Default.Settings, Color(0xFFD97706), Color(0xFFFFFBEB)),
+    CASH_CLOSING("Cash Closing", "کیش بندش", Icons.Default.PointOfSale, Color(0xFF0284C7), Color(0xFFF0F9FF)),
+    EXPENSES("Expenses", "اخراجات", Icons.Default.ReceiptLong, Color(0xFFE11D48), Color(0xFFFFF1F2)),
+    REPORTS("Reports", "رپورٹ", Icons.Default.Assessment, Color(0xFF2563EB), Color(0xFFEFF6FF)),
+    NEW_DELIVERY("New Delivery", "نئی ڈیلیوری", Icons.Default.AddShoppingCart, Color(0xFF0D9488), Color(0xFFF0FDFA)),
+    RECEIVE_PAYMENT("Receive Payment", "وصولی", Icons.Default.Payments, Color(0xFF059669), Color(0xFFECFDF5)),
+    CUSTOMER_DETAIL("Customer Details", "گاہک کھاتہ", Icons.Default.Person, Color(0xFF7C3AED), Color(0xFFF5F3FF)),
+    BOTTLE_SIZES("Bottle Sizes & Rates", "سائز و ریٹ", Icons.Default.Tune, Color(0xFF059669), Color(0xFFECFDF5)),
+    USER_MANAGEMENT("Staff Login Accounts", "عملہ لاگ ان", Icons.Default.AdminPanelSettings, Color(0xFFD97706), Color(0xFFFFFBEB)),
+    BACKUP_RESTORE("Backup & Restore", "بیک اپ اور بحالی", Icons.Default.CloudSync, Color(0xFF0284C7), Color(0xFFF0F9FF)),
+    AUDIT_HISTORY("Audit Trail", "آڈٹ ریکارڈ", Icons.Default.History, Color(0xFF4F46E5), Color(0xFFEEF2FF)),
+    SYNC_CENTER("Sync & Updates", "سنک اور اپڈیٹس", Icons.Default.CloudDone, Color(0xFF0284C7), Color(0xFFF0F9FF)),
+    APPROVALS("Approvals", "منظوریاں", Icons.Default.FactCheck, Color(0xFFEA580C), Color(0xFFFFF7ED))
 }
 
 class MainActivity : ComponentActivity() {
@@ -114,6 +117,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         TransactionNotificationHelper.createNotificationChannel(applicationContext)
         TransactionNotificationHelper.scheduleBackgroundSyncWorker(applicationContext)
+        com.example.util.CashClosingReminderScheduler.checkAndNotifyDuePromisedPayments(applicationContext)
         pendingNotificationRoute.value = intent?.getStringExtra("notification_tx_type")
 
         setContent {
@@ -614,77 +618,100 @@ fun MainAppScaffold(
         },
         bottomBar = {
             if (!isSubScreen && permittedNavItems.isNotEmpty()) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(
-                        thickness = 0.8.dp,
-                        color = Color(0xFFE2E8F0)
-                    )
-                    NavigationBar(
-                        containerColor = Color.White,
-                        tonalElevation = 4.dp
+                Surface(
+                    color = Color.White,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
                     ) {
-                        permittedNavItems.forEach { screen ->
-                            val isSelected = currentScreen == screen
-                            val tabAccent = screen.accentColor
-                            NavigationBarItem(
-                                selected = isSelected,
-                                alwaysShowLabel = true,
-                                onClick = {
-                                    AppHaptics.performFilter(localView)
-                                    if (currentScreen == screen) {
-                                        if (screen == AppScreen.SETTINGS) {
-                                            settingsInitialTab = null
+                        HorizontalDivider(
+                            thickness = 0.8.dp,
+                            color = Color(0xFFE2E8F0)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 5.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            permittedNavItems.forEach { screen ->
+                                val isSelected = currentScreen == screen
+                                val tabAccent = screen.accentColor
+                                val tabBg = if (isSelected) tabAccent else screen.softBgColor
+                                val tabBorder = if (isSelected) {
+                                    BorderStroke(1.dp, tabAccent)
+                                } else {
+                                    BorderStroke(0.8.dp, tabAccent.copy(alpha = 0.22f))
+                                }
+                                val iconTint = if (isSelected) Color.White else tabAccent
+                                val titleTint = if (isSelected) Color.White else tabAccent
+                                val urduTint = if (isSelected) Color.White.copy(alpha = 0.9f) else tabAccent.copy(alpha = 0.78f)
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = tabBg,
+                                    border = tabBorder,
+                                    shadowElevation = if (isSelected) 3.dp else 0.dp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 52.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            AppHaptics.performFilter(localView)
+                                            if (currentScreen == screen) {
+                                                if (screen == AppScreen.SETTINGS) {
+                                                    settingsInitialTab = null
+                                                }
+                                                tabReselectCounter += 1
+                                            } else {
+                                                if (screen == AppScreen.SETTINGS) {
+                                                    settingsInitialTab = null
+                                                }
+                                                screenStack = if (screen == homeTab) listOf(homeTab) else listOf(homeTab, screen)
+                                                currentScreen = screen
+                                            }
                                         }
-                                        tabReselectCounter += 1
-                                    } else {
-                                        if (screen == AppScreen.SETTINGS) {
-                                            settingsInitialTab = null
-                                        }
-                                        screenStack = if (screen == homeTab) listOf(homeTab) else listOf(homeTab, screen)
-                                        currentScreen = screen
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = screen.icon,
-                                        contentDescription = screen.title,
-                                        tint = if (isSelected) tabAccent else tabAccent.copy(alpha = 0.72f),
-                                        modifier = Modifier.size(if (isSelected) 21.dp else 19.5.dp)
-                                    )
-                                },
-                                label = {
+                                        .testTag("bottom_nav_${screen.name.lowercase()}")
+                                ) {
                                     Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 2.dp, vertical = 5.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.fillMaxWidth()
+                                        verticalArrangement = Arrangement.spacedBy(1.5.dp, Alignment.CenterVertically)
                                     ) {
+                                        Icon(
+                                            imageVector = screen.icon,
+                                            contentDescription = screen.title,
+                                            tint = iconTint,
+                                            modifier = Modifier.size(if (isSelected) 19.5.dp else 18.dp)
+                                        )
                                         Text(
                                             text = screen.title,
                                             maxLines = 1,
                                             fontSize = 8.sp,
                                             fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
-                                            color = if (isSelected) tabAccent else tabAccent.copy(alpha = 0.86f),
+                                            color = titleTint,
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = screen.urduTitle,
                                             maxLines = 1,
-                                            fontSize = 7.5.sp,
+                                            fontSize = 7.2.sp,
                                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (isSelected) tabAccent.copy(alpha = 0.82f) else TextSecondaryDark,
+                                            color = urduTint,
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = tabAccent,
-                                    selectedTextColor = tabAccent,
-                                    unselectedIconColor = tabAccent.copy(alpha = 0.72f),
-                                    unselectedTextColor = tabAccent.copy(alpha = 0.86f),
-                                    indicatorColor = tabAccent.copy(alpha = 0.14f)
-                                )
-                            )
+                                }
+                            }
                         }
                     }
                 }

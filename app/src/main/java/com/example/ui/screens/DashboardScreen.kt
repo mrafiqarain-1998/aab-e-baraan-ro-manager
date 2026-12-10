@@ -30,6 +30,10 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.AppModule
 import com.example.model.Delivery
+import com.example.model.DeliveryStatus
+import com.example.model.Expense
+import com.example.model.Payment
+import com.example.model.PaymentMethod
 import com.example.model.PermissionAction
 import com.example.model.SyncQueueStatus
 import com.example.model.UserRole
@@ -51,6 +55,139 @@ enum class DashboardPeriod(val label: String, val urduLabel: String) {
     WEEKLY("Weekly", "ہفتہ وار"),
     MONTHLY("Monthly", "ماہانہ"),
     CUSTOM("Custom Date", "منتخب تاریخ")
+}
+
+data class DashboardPeriodMetrics(
+    val periodOrderCount: Int,
+    val periodSales: Double,
+    val periodOwnCollected: Double,
+    val allCollectedInPeriod: Double,
+    val periodOutstanding: Double,
+    val marketOutstandingAsOfEndDate: Double,
+    val periodActualExpenses: Double,
+    val periodTotalPaidExpenses: Double
+)
+
+internal fun isFullMonthRange(startDate: String, endDate: String): Boolean {
+    if (startDate.length < 10 || endDate.length < 10) return false
+    val startMonth = startDate.take(7)
+    val endMonth = endDate.take(7)
+    if (startMonth != endMonth) return true
+    val startDay = startDate.substring(8, 10).toIntOrNull() ?: return false
+    val endDay = endDate.substring(8, 10).toIntOrNull() ?: return false
+    return startDay == 1 && endDay >= 25
+}
+
+fun computeDashboardPeriodMetrics(
+    deliveries: List<Delivery>,
+    payments: List<Payment>,
+    expenses: List<Expense>,
+    startDate: String,
+    endDate: String,
+    isMonthlySpan: Boolean = false,
+    currentTotalReceivables: Double = 0.0
+): DashboardPeriodMetrics {
+    val activePeriodDeliveries = deliveries.filter {
+        it.status != DeliveryStatus.CANCELLED && it.date in startDate..endDate
+    }
+    val periodPayments = payments.filter {
+        it.date in startDate..endDate && it.paymentMethod != PaymentMethod.ADVANCE_ADJUSTMENT
+    }
+
+    val periodSales = activePeriodDeliveries.sumOf { it.totalAmount }
+
+    // Cash/payments collected strictly against THIS period's own deliveries
+    val periodOwnCollected = activePeriodDeliveries.sumOf { d ->
+        val linkedPaidInPeriod = periodPayments.sumOf { p ->
+            p.allocations.filter { alloc ->
+                (d.invoiceId.isNotBlank() && alloc.invoiceId == d.invoiceId) ||
+                    alloc.invoiceId == d.id ||
+                    alloc.invoiceId == "inv_${d.id}"
+            }.sumOf { it.allocatedAmount }
+        }
+        maxOf(d.paymentCollected, linkedPaidInPeriod).coerceIn(0.0, d.totalAmount)
+    }
+
+    // Unpaid balance remaining specifically from THIS period's own deliveries
+    val periodOutstanding = (periodSales - periodOwnCollected).coerceAtLeast(0.0)
+
+    // Total payments received during [startDate..endDate], including recoveries for older deliveries
+    val directPaymentsTotal = periodPayments.sumOf { it.amount }
+    val nonDuplicatedDeliverySpot = activePeriodDeliveries
+        .filter { del ->
+            del.paymentCollected > 0.0 &&
+                !del.paymentMethod.equals("Unpaid", ignoreCase = true) &&
+                periodPayments.none { p ->
+                    (del.deliveryNumber.isNotBlank() && p.notes.contains(del.deliveryNumber)) ||
+                        (del.invoiceId.isNotBlank() && p.allocations.any { it.invoiceId == del.invoiceId }) ||
+                        p.allocations.any { it.invoiceId == del.id || it.invoiceId == "inv_${del.id}" }
+                }
+        }
+        .sumOf { it.paymentCollected }
+    val allCollectedInPeriod = directPaymentsTotal + nonDuplicatedDeliverySpot
+
+    // Historical Market Outstanding as of [endDate]:
+    // Roll back sales & settlements that occurred strictly AFTER endDate so past filters reflect their date range
+    val activeAfterEndDeliveries = deliveries.filter {
+        it.status != DeliveryStatus.CANCELLED && it.date > endDate
+    }
+    val salesAfterEnd = activeAfterEndDeliveries.sumOf { it.totalAmount }
+    val paymentsAfterEnd = payments.filter {
+        it.date > endDate && it.paymentMethod != PaymentMethod.ADVANCE_ADJUSTMENT
+    }
+    val nonDuplicatedSpotAfterEnd = activeAfterEndDeliveries
+        .filter { del ->
+            del.paymentCollected > 0.0 &&
+                !del.paymentMethod.equals("Unpaid", ignoreCase = true) &&
+                paymentsAfterEnd.none { p ->
+                    (del.deliveryNumber.isNotBlank() && p.notes.contains(del.deliveryNumber)) ||
+                        (del.invoiceId.isNotBlank() && p.allocations.any { it.invoiceId == del.invoiceId }) ||
+                        p.allocations.any { it.invoiceId == del.id || it.invoiceId == "inv_${del.id}" }
+                }
+        }
+        .sumOf { it.paymentCollected }
+    val settledAfterEnd = paymentsAfterEnd.sumOf { it.totalSettled } + nonDuplicatedSpotAfterEnd
+    val marketOutstandingAsOfEndDate =
+        (currentTotalReceivables - salesAfterEnd + settledAfterEnd).coerceAtLeast(0.0)
+
+    // Total expenses paid during [startDate..endDate] (including previous-month salary/maintenance paid on these dates)
+    val paidInPeriodExpenses = expenses.filter { it.date in startDate..endDate }
+    val periodTotalPaidExpenses = paidInPeriodExpenses.sumOf { it.amount }
+
+    // Actual expenses belonging to this period:
+    // Exclude expenses explicitly tagged for another accounting month (salaryMonth / expenseTargetMonth).
+    // When viewing a full monthly span, also pull in deferred expenses paid outside the range that target this month.
+    val startMonth = startDate.take(7)
+    val endMonth = endDate.take(7)
+
+    fun Expense.explicitTargetMonth(): String =
+        expenseTargetMonth.trim().take(7).ifBlank { salaryMonth.trim().take(7) }
+
+    val actualInDateRange = paidInPeriodExpenses.filter { e ->
+        val target = e.explicitTargetMonth()
+        target.isBlank() || target in startMonth..endMonth
+    }.sumOf { it.amount }
+
+    val deferredForThisMonth = if (isMonthlySpan && startMonth.length == 7 && endMonth.length == 7) {
+        expenses.filter { e ->
+            e.date !in startDate..endDate &&
+                e.explicitTargetMonth().let { it.length == 7 && it in startMonth..endMonth }
+        }.sumOf { it.amount }
+    } else {
+        0.0
+    }
+    val periodActualExpenses = actualInDateRange + deferredForThisMonth
+
+    return DashboardPeriodMetrics(
+        periodOrderCount = activePeriodDeliveries.size,
+        periodSales = periodSales,
+        periodOwnCollected = periodOwnCollected,
+        allCollectedInPeriod = allCollectedInPeriod,
+        periodOutstanding = periodOutstanding,
+        marketOutstandingAsOfEndDate = marketOutstandingAsOfEndDate,
+        periodActualExpenses = periodActualExpenses,
+        periodTotalPaidExpenses = periodTotalPaidExpenses
+    )
 }
 
 @Composable
@@ -142,66 +279,50 @@ fun DashboardScreen(
         sdfDisplay.format(c.time)
     }
 
+    // Active filter date bounds
+    val (filterStartDate, filterEndDate) = remember(selectedPeriod, customStartDate, customEndDate, todayStr, yesterdayStr, weekStartStr, monthStartStr) {
+        when (selectedPeriod) {
+            DashboardPeriod.TODAY -> todayStr to todayStr
+            DashboardPeriod.YESTERDAY -> yesterdayStr to yesterdayStr
+            DashboardPeriod.WEEKLY -> weekStartStr to todayStr
+            DashboardPeriod.MONTHLY -> monthStartStr to todayStr
+            DashboardPeriod.CUSTOM -> minOf(customStartDate, customEndDate) to maxOf(customStartDate, customEndDate)
+        }
+    }
+    val isMonthlySpan = remember(selectedPeriod, filterStartDate, filterEndDate) {
+        selectedPeriod == DashboardPeriod.MONTHLY ||
+            (selectedPeriod == DashboardPeriod.CUSTOM && isFullMonthRange(filterStartDate, filterEndDate))
+    }
+
     // Filter items dynamically based on selected period
-    val periodDeliveries = remember(deliveries, selectedPeriod, customStartDate, customEndDate) {
-        when (selectedPeriod) {
-            DashboardPeriod.TODAY -> deliveries.filter { it.date == todayStr }
-            DashboardPeriod.YESTERDAY -> deliveries.filter { it.date == yesterdayStr }
-            DashboardPeriod.WEEKLY -> deliveries.filter { it.date in weekStartStr..todayStr }
-            DashboardPeriod.MONTHLY -> deliveries.filter { it.date in monthStartStr..todayStr }
-            DashboardPeriod.CUSTOM -> {
-                val s = minOf(customStartDate, customEndDate)
-                val e = maxOf(customStartDate, customEndDate)
-                deliveries.filter { it.date in s..e }
-            }
-        }
+    val periodDeliveries = remember(deliveries, filterStartDate, filterEndDate) {
+        deliveries.filter { it.date in filterStartDate..filterEndDate }
     }
 
-    val periodExpenses = remember(expenses, selectedPeriod, customStartDate, customEndDate) {
-        when (selectedPeriod) {
-            DashboardPeriod.TODAY -> expenses.filter { it.date == todayStr }
-            DashboardPeriod.YESTERDAY -> expenses.filter { it.date == yesterdayStr }
-            DashboardPeriod.WEEKLY -> expenses.filter { it.date in weekStartStr..todayStr }
-            DashboardPeriod.MONTHLY -> expenses.filter { it.date in monthStartStr..todayStr }
-            DashboardPeriod.CUSTOM -> {
-                val s = minOf(customStartDate, customEndDate)
-                val e = maxOf(customStartDate, customEndDate)
-                expenses.filter { it.date in s..e }
-            }
-        }
+    val periodMetrics = remember(deliveries, payments, expenses, filterStartDate, filterEndDate, isMonthlySpan, stats.totalReceivables) {
+        computeDashboardPeriodMetrics(
+            deliveries = deliveries,
+            payments = payments,
+            expenses = expenses,
+            startDate = filterStartDate,
+            endDate = filterEndDate,
+            isMonthlySpan = isMonthlySpan,
+            currentTotalReceivables = stats.totalReceivables
+        )
     }
 
-    val periodPayments = remember(payments, selectedPeriod, customStartDate, customEndDate) {
-        when (selectedPeriod) {
-            DashboardPeriod.TODAY -> payments.filter { it.date == todayStr }
-            DashboardPeriod.YESTERDAY -> payments.filter { it.date == yesterdayStr }
-            DashboardPeriod.WEEKLY -> payments.filter { it.date in weekStartStr..todayStr }
-            DashboardPeriod.MONTHLY -> payments.filter { it.date in monthStartStr..todayStr }
-            DashboardPeriod.CUSTOM -> {
-                val s = minOf(customStartDate, customEndDate)
-                val e = maxOf(customStartDate, customEndDate)
-                payments.filter { it.date in s..e }
-            }
-        }
+    // Current-month metrics used for the Today filter's top-right mini number boards
+    val currentMonthMetrics = remember(deliveries, payments, expenses, monthStartStr, todayStr, stats.totalReceivables) {
+        computeDashboardPeriodMetrics(
+            deliveries = deliveries,
+            payments = payments,
+            expenses = expenses,
+            startDate = monthStartStr,
+            endDate = todayStr,
+            isMonthlySpan = true,
+            currentTotalReceivables = stats.totalReceivables
+        )
     }
-
-    val periodSales = remember(periodDeliveries) { periodDeliveries.sumOf { it.totalAmount } }
-    val periodCashCollected = remember(periodPayments, periodDeliveries) {
-        val directPaymentCash = periodPayments.filter { it.paymentMethod.isCash }.sumOf { it.amount }
-        val nonDuplicatedDeliveryCash = periodDeliveries
-            .filter { del ->
-                del.paymentMethod == "Cash" && del.paymentCollected > 0 &&
-                        periodPayments.none { p ->
-                            p.notes.contains(del.deliveryNumber) ||
-                                    (del.invoiceId.isNotEmpty() && p.allocations.any { it.invoiceId == del.invoiceId })
-                        }
-            }
-            .sumOf { it.paymentCollected }
-        directPaymentCash + nonDuplicatedDeliveryCash
-    }
-    val periodExpenseTotal = remember(periodExpenses) { periodExpenses.sumOf { it.amount } }
-    val periodNetProfit = periodSales - periodExpenseTotal
-    val periodDeliveryCount = periodDeliveries.size
 
     val count19L = remember(periodDeliveries) {
         periodDeliveries.flatMap { it.items }
@@ -228,8 +349,8 @@ fun DashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(WaterSkySurface),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // 1. Hero Plant Status Banner
         item {
@@ -406,208 +527,253 @@ fun DashboardScreen(
             }
         }
 
-        // 2. Primary Financial Cards with Corner Period Filter Button (Today, Yesterday, Weekly, Monthly)
+        // 2. Primary Financial Cards with Corner Period Filter Button (Tightly aligned upward, preserving card shape)
         item {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${selectedPeriod.label}'s Business Summary",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = WaterNavyPrimary
-                    )
-                    Text(
-                        text = "${selectedPeriod.urduLabel} کا ریکارڈ اور کارکردگی",
-                        fontSize = 10.sp,
-                        color = TextSecondaryDark
-                    )
-                }
-
-                // Corner Period Selector Button + Date Range below
-                Column(horizontalAlignment = Alignment.End) {
-                    Box {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = WaterNavyPrimary,
-                            modifier = Modifier
-                                .clickable { showPeriodDropdown = true }
-                                .testTag("dashboard_period_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Default.CalendarMonth,
-                                    contentDescription = null,
-                                    tint = WaterSkyLight,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "${selectedPeriod.label} (${selectedPeriod.urduLabel})",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                                Spacer(modifier = Modifier.width(2.dp))
-                                Icon(
-                                    Icons.Default.ArrowDropDown,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-
-                        DropdownMenu(
-                            expanded = showPeriodDropdown,
-                            onDismissRequest = { showPeriodDropdown = false }
-                        ) {
-                            DashboardPeriod.values().forEach { period ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = period.label,
-                                                fontWeight = if (selectedPeriod == period) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selectedPeriod == period) WaterNavyPrimary else TextPrimaryDark
-                                            )
-                                            Spacer(modifier = Modifier.width(14.dp))
-                                            Text(
-                                                text = period.urduLabel,
-                                                fontSize = 10.5.sp,
-                                                color = if (selectedPeriod == period) WaterAqua else TextMuted
-                                            )
-                                        }
-                                    },
-                                    leadingIcon = {
-                                        if (selectedPeriod == period) {
-                                            Icon(
-                                                Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = WaterNavyPrimary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    },
-                                    onClick = {
-                                        selectedPeriod = period
-                                        showPeriodDropdown = false
-                                        if (period == DashboardPeriod.CUSTOM) {
-                                            showCustomDateDialog = true
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    // Date range subtitle directly under button: kb sy kb tk ka count hy
-                    val dateRangeSubtitle = when (selectedPeriod) {
-                        DashboardPeriod.WEEKLY -> "$weekStartDisplay — $todayDisplay"
-                        DashboardPeriod.MONTHLY -> "$monthStartDisplay — $todayDisplay"
-                        DashboardPeriod.YESTERDAY -> yesterdayDisplay
-                        DashboardPeriod.TODAY -> todayDisplay
-                        DashboardPeriod.CUSTOM -> {
-                            if (customStartDate == customEndDate) customStartDate else "$customStartDate — $customEndDate"
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clickable(enabled = selectedPeriod == DashboardPeriod.CUSTOM) {
-                                showCustomDateDialog = true
-                            }
-                            .padding(top = 2.dp, end = 2.dp)
-                    ) {
-                        if (selectedPeriod == DashboardPeriod.CUSTOM) {
-                            Icon(
-                                Icons.Default.EditCalendar,
-                                contentDescription = "Edit Date",
-                                tint = WaterNavyPrimary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                        }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = dateRangeSubtitle,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (selectedPeriod == DashboardPeriod.CUSTOM) WaterNavyPrimary else if (selectedPeriod == DashboardPeriod.WEEKLY || selectedPeriod == DashboardPeriod.MONTHLY) WaterBlueMedium else TextSecondaryDark
+                            text = "${selectedPeriod.label}'s Business Summary",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = WaterNavyPrimary
+                        )
+                        Text(
+                            text = "${selectedPeriod.urduLabel} کا ریکارڈ اور کارکردگی",
+                            fontSize = 10.sp,
+                            color = TextSecondaryDark
                         )
                     }
+
+                    // Corner Period Selector Button + Date Range below
+                    Column(horizontalAlignment = Alignment.End) {
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = WaterNavyPrimary,
+                                modifier = Modifier
+                                    .clickable { showPeriodDropdown = true }
+                                    .testTag("dashboard_period_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.CalendarMonth,
+                                        contentDescription = null,
+                                        tint = WaterSkyLight,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "${selectedPeriod.label} (${selectedPeriod.urduLabel})",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                    Icon(
+                                        Icons.Default.ArrowDropDown,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showPeriodDropdown,
+                                onDismissRequest = { showPeriodDropdown = false }
+                            ) {
+                                DashboardPeriod.values().forEach { period ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = period.label,
+                                                    fontWeight = if (selectedPeriod == period) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (selectedPeriod == period) WaterNavyPrimary else TextPrimaryDark
+                                                )
+                                                Spacer(modifier = Modifier.width(14.dp))
+                                                Text(
+                                                    text = period.urduLabel,
+                                                    fontSize = 10.5.sp,
+                                                    color = if (selectedPeriod == period) WaterAqua else TextMuted
+                                                )
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            if (selectedPeriod == period) {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = WaterNavyPrimary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            selectedPeriod = period
+                                            showPeriodDropdown = false
+                                            if (period == DashboardPeriod.CUSTOM) {
+                                                showCustomDateDialog = true
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Date range subtitle directly under button
+                        val dateRangeSubtitle = when (selectedPeriod) {
+                            DashboardPeriod.WEEKLY -> "$weekStartDisplay — $todayDisplay"
+                            DashboardPeriod.MONTHLY -> "$monthStartDisplay — $todayDisplay"
+                            DashboardPeriod.YESTERDAY -> yesterdayDisplay
+                            DashboardPeriod.TODAY -> todayDisplay
+                            DashboardPeriod.CUSTOM -> {
+                                if (customStartDate == customEndDate) customStartDate else "$customStartDate — $customEndDate"
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clickable(enabled = selectedPeriod == DashboardPeriod.CUSTOM) {
+                                    showCustomDateDialog = true
+                                }
+                                .padding(top = 2.dp, end = 2.dp)
+                        ) {
+                            if (selectedPeriod == DashboardPeriod.CUSTOM) {
+                                Icon(
+                                    Icons.Default.EditCalendar,
+                                    contentDescription = "Edit Date",
+                                    tint = WaterNavyPrimary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                            }
+                            Text(
+                                text = dateRangeSubtitle,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selectedPeriod == DashboardPeriod.CUSTOM) WaterNavyPrimary else if (selectedPeriod == DashboardPeriod.WEEKLY || selectedPeriod == DashboardPeriod.MONTHLY) WaterBlueMedium else TextSecondaryDark
+                            )
+                        }
+                    }
+                }
+
+                val isTodayFilter = selectedPeriod == DashboardPeriod.TODAY
+                val cashMiniLabel = if (isTodayFilter) "This Month" else "All Collected"
+                val cashMiniValue = if (isTodayFilter) {
+                    "Rs. ${currentMonthMetrics.allCollectedInPeriod.toInt()}"
+                } else {
+                    "Rs. ${periodMetrics.allCollectedInPeriod.toInt()}"
+                }
+                val outstandingMiniLabel = when {
+                    isTodayFilter -> "Market Total"
+                    filterEndDate < todayStr -> "As of Date"
+                    else -> "Market Total"
+                }
+                val outstandingMiniValue = if (isTodayFilter) {
+                    "Rs. ${stats.totalReceivables.toInt()}"
+                } else {
+                    "Rs. ${periodMetrics.marketOutstandingAsOfEndDate.toInt()}"
+                }
+                val expenseMiniLabel = if (isTodayFilter) "This Month" else "Total Paid"
+                val expenseMiniValue = if (isTodayFilter) {
+                    "Rs. ${currentMonthMetrics.periodActualExpenses.toInt()}"
+                } else {
+                    "Rs. ${periodMetrics.periodTotalPaidExpenses.toInt()}"
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MetricStatCard(
+                        title = "Total Sales",
+                        urduTitle = "",
+                        value = "Rs. ${periodMetrics.periodSales.toInt()}",
+                        icon = Icons.Default.TrendingUp,
+                        iconTint = WaterCyanBright,
+                        badgeLabel = "Orders",
+                        badgeText = "${periodMetrics.periodOrderCount}",
+                        badgeContainerColor = WaterSkyLight,
+                        badgeContentColor = WaterNavyPrimary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_kpi_sales"),
+                        onClick = null
+                    )
+
+                    MetricStatCard(
+                        title = "Cash Collected",
+                        urduTitle = "",
+                        value = "Rs. ${periodMetrics.periodOwnCollected.toInt()}",
+                        icon = Icons.Default.Payments,
+                        iconTint = SuccessGreen,
+                        badgeLabel = cashMiniLabel,
+                        badgeText = cashMiniValue,
+                        badgeContainerColor = SuccessGreenLight,
+                        badgeContentColor = SuccessGreen,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_kpi_cash"),
+                        onClick = null
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MetricStatCard(
+                        title = "Outstanding",
+                        urduTitle = "",
+                        value = "Rs. ${periodMetrics.periodOutstanding.toInt()}",
+                        icon = Icons.Default.AccountBalanceWallet,
+                        iconTint = WarningAmber,
+                        badgeLabel = outstandingMiniLabel,
+                        badgeText = outstandingMiniValue,
+                        badgeContainerColor = WarningAmberLight,
+                        badgeContentColor = WarningOrange,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_kpi_outstanding"),
+                        onClick = null
+                    )
+
+                    MetricStatCard(
+                        title = "Expenses",
+                        urduTitle = "",
+                        value = "Rs. ${periodMetrics.periodActualExpenses.toInt()}",
+                        icon = Icons.Default.ReceiptLong,
+                        iconTint = ErrorRed,
+                        badgeLabel = expenseMiniLabel,
+                        badgeText = expenseMiniValue,
+                        badgeContainerColor = ErrorRedLight,
+                        badgeContentColor = ErrorRed,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_kpi_expenses"),
+                        onClick = null
+                    )
                 }
             }
         }
 
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MetricStatCard(
-                    title = "Total Sales",
-                    urduTitle = "کل سیلز / بل",
-                    value = "Rs. ${periodSales.toInt()}",
-                    icon = Icons.Default.TrendingUp,
-                    iconTint = WaterCyanBright,
-                    badgeText = "$periodDeliveryCount Orders",
-                    modifier = Modifier.weight(1f),
-                    onClick = null
-                )
-
-                MetricStatCard(
-                    title = "Cash Collected",
-                    urduTitle = "وصول شدہ کیش",
-                    value = "Rs. ${periodCashCollected.toInt()}",
-                    icon = Icons.Default.Payments,
-                    iconTint = SuccessGreen,
-                    badgeText = "Naqd",
-                    modifier = Modifier.weight(1f),
-                    onClick = null
-                )
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MetricStatCard(
-                    title = "Total Outstanding",
-                    urduTitle = "مارکیٹ ادھار",
-                    value = "Rs. ${stats.totalReceivables.toInt()}",
-                    icon = Icons.Default.AccountBalanceWallet,
-                    iconTint = WarningAmber,
-                    badgeText = "Udhaar",
-                    modifier = Modifier.weight(1f),
-                    onClick = null
-                )
-
-                MetricStatCard(
-                    title = "Expenses",
-                    urduTitle = "اخراجات",
-                    value = "Rs. ${periodExpenseTotal.toInt()}",
-                    icon = Icons.Default.ReceiptLong,
-                    iconTint = ErrorRed,
-                    badgeText = "Net: Rs. ${periodNetProfit.toInt()}",
-                    modifier = Modifier.weight(1f),
-                    onClick = null
-                )
-            }
-        }
-
-        // 2.5 Quick Action Grid (Filtered by RBAC permissions — placed BEFORE Delivered Bottles by Size)
+        // 2.5 Quick Action Grid (Filtered by RBAC permissions — placed cleanly right below KPI boards)
         val canQuickDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)
         val canQuickPayment = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.ADD)
         val canQuickExpense = viewModel.hasPermission(AppModule.EXPENSES, PermissionAction.ADD)
@@ -615,12 +781,18 @@ fun DashboardScreen(
         val canQuickApprovals = canApproveAnything
         if (canQuickDelivery || canQuickPayment || canQuickExpense || canQuickClosing || canQuickApprovals) {
             item {
-                SectionHeader(
-                    title = "Quick Actions (فوری ایکشن)",
-                    urduTitle = "کم وقت میں اندراج کریں"
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Quick Actions",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = WaterNavyPrimary
+                    )
 
-                Row(
+                    Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("dashboard_quick_actions_row"),
@@ -687,6 +859,7 @@ fun DashboardScreen(
                             onClick = onNavigateToApprovals
                         )
                     }
+                }
                 }
             }
         }

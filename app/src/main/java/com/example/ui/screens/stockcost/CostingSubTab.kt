@@ -80,12 +80,15 @@ fun CostingSubTab(
     var selectedMonth by remember { mutableStateOf(todayDate.take(7)) }
     var showMonthPickerDialog by remember { mutableStateOf(false) }
 
-    // Bottle Costing modal states
+    // Bottle Costing modal & collapse states
     var showSizePickerDialog by remember { mutableStateOf(false) }
     var activeBottleFormTarget by remember { mutableStateOf<Pair<BottleSize, CostingPackingType>?>(null) }
     var costingToDelete by remember { mutableStateOf<BottleCostingRecord?>(null) }
+    var showSavedBottleCostings by remember { mutableStateOf(false) }
 
-    // Monthly Operational Cost UI states
+    // Monthly Operational Cost UI states (collapsed & read-only by default)
+    var showMonthlyOpBreakdown by remember { mutableStateOf(false) }
+    var isEditingBudgets by remember { mutableStateOf(false) }
     var showAllCategories by remember { mutableStateOf(false) }
 
     val dailyCashSummary = remember(selectedPnlPeriod, pnlReferenceDate, deliveries, payments, expenses, cashClosings) {
@@ -272,34 +275,71 @@ fun CostingSubTab(
                             }
                         }
 
-                        if (canEditCosting) {
-                            Button(
-                                onClick = { showSizePickerDialog = true },
-                                colors = waterPrimaryButtonColors(),
-                                shape = RoundedCornerShape(9.dp),
-                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .height(36.dp)
-                                    .testTag("bottle_costing_open_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "Open Bottle Costing",
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Bottle Costing",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (bottleCostings.isNotEmpty()) {
+                                Surface(
+                                    onClick = { showSavedBottleCostings = !showSavedBottleCostings },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = WaterSkyLight,
+                                    border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("toggle_bottle_costing_list_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (showSavedBottleCostings) "Hide" else "View",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = WaterNavyPrimary,
+                                            maxLines = 1
+                                        )
+                                        Icon(
+                                            imageVector = if (showSavedBottleCostings) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            contentDescription = if (showSavedBottleCostings) "Hide Bottle Costing" else "View Bottle Costing",
+                                            tint = WaterNavyPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (canEditCosting) {
+                                Button(
+                                    onClick = { showSizePickerDialog = true },
+                                    colors = waterPrimaryButtonColors(),
+                                    shape = RoundedCornerShape(9.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("bottle_costing_open_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Open Bottle Costing",
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = "Add Cost",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // Saved Bottle Costings List (with direct Change/Edit & Delete actions)
-                    if (bottleCostings.isNotEmpty()) {
+                    // Saved Bottle Costings List (collapsed by default — expands via View button)
+                    if (showSavedBottleCostings && bottleCostings.isNotEmpty()) {
                         HorizontalDivider(color = BorderLight)
                         Column(
                             modifier = Modifier
@@ -474,41 +514,83 @@ fun CostingSubTab(
                             )
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = WaterNavyPrimary.copy(alpha = 0.08f),
-                            border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.25f)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { showMonthPickerDialog = true }
-                                .testTag("monthly_op_month_picker_btn")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = WaterNavyPrimary.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showMonthPickerDialog = true }
+                                    .testTag("monthly_op_month_picker_btn")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.CalendarMonth,
-                                    contentDescription = "Select Month",
-                                    tint = WaterNavyPrimary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = selectedMonth,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = WaterNavyPrimary
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CalendarMonth,
+                                        contentDescription = "Select Month",
+                                        tint = WaterNavyPrimary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = selectedMonth,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = WaterNavyPrimary
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    showMonthlyOpBreakdown = !showMonthlyOpBreakdown
+                                    if (!showMonthlyOpBreakdown) isEditingBudgets = false
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = WaterSkyLight,
+                                border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .testTag("toggle_monthly_op_list_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = if (showMonthlyOpBreakdown) "Hide" else "View",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = WaterNavyPrimary,
+                                        maxLines = 1
+                                    )
+                                    Icon(
+                                        imageVector = if (showMonthlyOpBreakdown) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (showMonthlyOpBreakdown) "Hide Operational Cost" else "View Operational Cost",
+                                        tint = WaterNavyPrimary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // Compact Active Monthly / Daily Summary Bar
+                    // Compact Active Monthly / Daily Summary Bar (always visible; tap to toggle breakdown)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(WaterSkyLight.copy(alpha = 0.65f))
+                            .clickable {
+                                showMonthlyOpBreakdown = !showMonthlyOpBreakdown
+                                if (!showMonthlyOpBreakdown) isEditingBudgets = false
+                            }
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -528,120 +610,181 @@ fun CostingSubTab(
                         )
                     }
 
-                    // Table Column Header
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFFF1F5F9))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Category",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = WaterNavyDark,
-                            modifier = Modifier.weight(1.4f)
-                        )
-                        Text(
-                            text = "Budget",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = WaterNavyDark,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.weight(0.95f)
-                        )
-                        Text(
-                            text = "Actual",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = SuccessGreen,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier.weight(0.85f)
-                        )
-                    }
-
-                    // Category-Wise Rows
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        visibleCategoryRows.forEach { row ->
-                            val budgetText = draftBudgets[row.categoryId] ?: cleanCostingNumber(row.budgetAmount)
-                            val draftBudgetVal = budgetText.toDoubleOrNull() ?: 0.0
-                            val isUsingActual = row.actualAmount > 0.0
-                            val isUsingBudget = !isUsingActual && draftBudgetVal > 0.0
-
-                            OperationalCategoryBudgetRow(
-                                row = row,
-                                budgetText = budgetText,
-                                onBudgetChange = { newVal ->
-                                    if (canEditCosting) {
-                                        draftBudgets = draftBudgets + (row.categoryId to filterCostingDecimal(newVal))
-                                    }
-                                },
-                                isUsingActual = isUsingActual,
-                                isUsingBudget = isUsingBudget,
-                                readOnly = !canEditCosting
+                    if (showMonthlyOpBreakdown) {
+                        // Table Column Header with Edit Icon Button to toggle budget editing
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFF1F5F9))
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Category",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WaterNavyDark,
+                                modifier = Modifier.weight(1.4f)
                             )
-                        }
-
-                        // Compact Toggle for Extra Categories
-                        if (extraRows.isNotEmpty()) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .clickable { showAllCategories = !showAllCategories }
-                                    .padding(vertical = 4.dp)
-                                    .testTag("toggle_all_op_categories_btn"),
+                                modifier = Modifier.weight(0.95f),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (showAllCategories) "Show Core Categories" else "More Categories (+${extraRows.size})",
+                                    text = "Budget",
                                     fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = WaterBlueDeep
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = WaterNavyDark
                                 )
-                                Icon(
-                                    imageVector = if (showAllCategories) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                    contentDescription = null,
-                                    tint = WaterBlueDeep,
-                                    modifier = Modifier.size(15.dp)
-                                )
+                                if (canEditCosting && !isEditingBudgets) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Surface(
+                                        onClick = { isEditingBudgets = true },
+                                        shape = RoundedCornerShape(5.dp),
+                                        color = WaterNavyPrimary.copy(alpha = 0.12f),
+                                        modifier = Modifier.testTag("edit_monthly_op_budgets_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = "Edit Budgets",
+                                                tint = WaterNavyPrimary,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Text(
+                                                text = "Edit",
+                                                fontSize = 8.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = WaterNavyPrimary
+                                            )
+                                        }
+                                    }
+                                }
                             }
+                            Text(
+                                text = "Actual",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SuccessGreen,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.weight(0.85f)
+                            )
                         }
 
-                        // Compact Save Budgets Action Button
-                        if (canEditCosting) {
-                            Button(
-                                onClick = {
-                                    val parsedBudgets = draftBudgets
-                                        .mapValues { (_, text) -> (text.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0) }
-                                    viewModel.saveMonthlyCategoryBudgets(selectedMonth, parsedBudgets) { success, msg ->
-                                        if (success) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        // Category-Wise Rows (Fixed read-only text by default; editable only when Edit icon is tapped)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            visibleCategoryRows.forEach { row ->
+                                val budgetText = draftBudgets[row.categoryId] ?: cleanCostingNumber(row.budgetAmount)
+                                val draftBudgetVal = budgetText.toDoubleOrNull() ?: 0.0
+                                val isUsingActual = row.actualAmount > 0.0
+                                val isUsingBudget = !isUsingActual && draftBudgetVal > 0.0
+
+                                OperationalCategoryBudgetRow(
+                                    row = row,
+                                    budgetText = budgetText,
+                                    onBudgetChange = { newVal ->
+                                        if (canEditCosting && isEditingBudgets) {
+                                            draftBudgets = draftBudgets + (row.categoryId to filterCostingDecimal(newVal))
                                         }
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                colors = waterPrimaryButtonColors(),
-                                shape = RoundedCornerShape(9.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(40.dp)
-                                    .testTag("save_monthly_op_costs_btn")
-                            ) {
-                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Save Budgets ($selectedMonth)",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    },
+                                    isUsingActual = isUsingActual,
+                                    isUsingBudget = isUsingBudget,
+                                    isEditMode = canEditCosting && isEditingBudgets
                                 )
+                            }
+
+                            // Compact Toggle for Extra Categories
+                            if (extraRows.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .clickable { showAllCategories = !showAllCategories }
+                                        .padding(vertical = 4.dp)
+                                        .testTag("toggle_all_op_categories_btn"),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (showAllCategories) "Show Core Categories" else "More Categories (+${extraRows.size})",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = WaterBlueDeep
+                                    )
+                                    Icon(
+                                        imageVector = if (showAllCategories) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        tint = WaterBlueDeep,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+
+                            // Save / Cancel Buttons shown ONLY while in Budget Edit Mode
+                            if (canEditCosting && isEditingBudgets) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            // Reset draft budgets back to saved values and exit edit mode
+                                            draftBudgets = categoryRows
+                                                .filterNot { it.isStaffAuto }
+                                                .associate { r -> r.categoryId to cleanCostingNumber(r.budgetAmount) }
+                                            isEditingBudgets = false
+                                        },
+                                        shape = RoundedCornerShape(9.dp),
+                                        modifier = Modifier
+                                            .weight(0.4f)
+                                            .height(38.dp)
+                                            .testTag("cancel_edit_monthly_op_costs_btn")
+                                    ) {
+                                        Text(
+                                            text = "Cancel",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = TextSecondaryDark
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val parsedBudgets = draftBudgets
+                                                .mapValues { (_, text) -> (text.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0) }
+                                            viewModel.saveMonthlyCategoryBudgets(selectedMonth, parsedBudgets) { success, msg ->
+                                                if (success) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    isEditingBudgets = false
+                                                }
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        colors = waterPrimaryButtonColors(),
+                                        shape = RoundedCornerShape(9.dp),
+                                        modifier = Modifier
+                                            .weight(0.6f)
+                                            .height(38.dp)
+                                            .testTag("save_monthly_op_costs_btn")
+                                    ) {
+                                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = "Save ($selectedMonth)",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -739,7 +882,7 @@ private fun OperationalCategoryBudgetRow(
     onBudgetChange: (String) -> Unit,
     isUsingActual: Boolean,
     isUsingBudget: Boolean,
-    readOnly: Boolean = false
+    isEditMode: Boolean = false
 ) {
     val bgColor = if (row.isStaffAuto) Color(0xFFEFF6FF) else Color(0xFFF8FAFC)
     val borderColor = when {
@@ -795,7 +938,7 @@ private fun OperationalCategoryBudgetRow(
                 }
             }
 
-            // Column 2: Compact Budget Input (or Auto badge for Staff Salary)
+            // Column 2: Fixed Read-Only Budget Text (default) OR Editable Input (when Edit icon tapped)
             Box(
                 modifier = Modifier.weight(0.95f),
                 contentAlignment = Alignment.Center
@@ -807,7 +950,7 @@ private fun OperationalCategoryBudgetRow(
                         border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.2f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(32.dp)
+                            .height(30.dp)
                             .testTag("auto_staff_labor_card")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -819,14 +962,25 @@ private fun OperationalCategoryBudgetRow(
                             )
                         }
                     }
-                } else {
+                } else if (isEditMode) {
                     CompactInlineBudgetInput(
                         value = budgetText,
                         onValueChange = onBudgetChange,
-                        readOnly = readOnly,
+                        readOnly = false,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("budget_input_${row.categoryId}")
+                    )
+                } else {
+                    val budgetAmountVal = budgetText.toDoubleOrNull() ?: 0.0
+                    Text(
+                        text = if (budgetAmountVal > 0.0) "Rs. ${formatPnlAmount(budgetAmountVal)}" else "—",
+                        fontSize = 10.5.sp,
+                        fontWeight = if (budgetAmountVal > 0.0) FontWeight.Bold else FontWeight.Medium,
+                        color = if (budgetAmountVal > 0.0) WaterNavyDark else TextMuted,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.testTag("budget_fixed_${row.categoryId}")
                     )
                 }
             }

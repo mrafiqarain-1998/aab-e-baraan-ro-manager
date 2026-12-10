@@ -747,32 +747,15 @@ internal fun UnifiedModuleRightsMatrixCard(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            Text(
+                                text = "See Other Users' Data",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (otherNone) WarningOrange else WaterNavyDark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(end = 6.dp)
-                            ) {
-                                Text(
-                                    text = "See Other Users' Data",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (otherNone) WarningOrange else WaterNavyDark,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = if (otherNone) WarningOrangeLight else SuccessGreenLight
-                                ) {
-                                    Text(
-                                        text = if (otherNone) "Own Only" else "${effectiveOtherActions.size}/5",
-                                        fontSize = 7.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = if (otherNone) WarningOrange else SuccessGreen,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
+                            )
                             if (!isAdminRole) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     MatrixQuickPill(

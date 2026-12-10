@@ -4,6 +4,11 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -935,25 +940,47 @@ fun CustomerCard(
     val initialLetter = remember(customer.name) {
         customer.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
     }
-    val avatarBg = if (customer.active) Color(0xFFE0F2FE) else ErrorRedLight
-    val avatarFg = if (customer.active) WaterNavyPrimary else ErrorRed
+    val missingPulseAlpha = if (hasMissingDetails) {
+        val infiniteTransition = rememberInfiniteTransition(label = "missing_avatar_pulse_${customer.id}")
+        infiniteTransition.animateFloat(
+            initialValue = 0.30f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 750),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "missing_avatar_alpha"
+        ).value
+    } else {
+        1f
+    }
+    val avatarBg = when {
+        hasMissingDetails -> WarningOrange.copy(alpha = missingPulseAlpha)
+        customer.active -> Color(0xFFE0F2FE)
+        else -> Color(0xFFF1F5F9)
+    }
+    val avatarFg = when {
+        hasMissingDetails -> Color.White
+        customer.active -> WaterNavyPrimary
+        else -> TextSecondaryDark
+    }
     val primaryAiAlert = remember(aiAlerts, aiSettings.enabled) {
         if (aiSettings.enabled) aiAlerts.firstOrNull() else null
     }
 
-    // Strict uniform height (58.dp) matching Settings Staff table rows — NEW & AI badges overlay cleanly without changing row height
+    // Strict uniform height (60.dp) — clean white card (no red border for Inactive; uses crisp "INACTIVE" badge instead)
     Surface(
         shape = RoundedCornerShape(9.dp),
         color = aiAuditCardContainerColor(
             aiAlerts,
             aiSettings,
-            if (customer.active) Color.White else Color(0xFFFEF2F2).copy(alpha = 0.45f)
+            Color.White
         ),
-        border = aiAuditCardBorder(aiAlerts, aiSettings, BorderStroke(0.6.dp, BorderLight.copy(alpha = 0.8f))),
+        border = aiAuditCardBorder(aiAlerts, aiSettings, BorderStroke(0.6.dp, BorderLight.copy(alpha = 0.85f))),
         shadowElevation = 0.5.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .height(58.dp)
+            .height(60.dp)
             .clickable { onClick() }
             .testTag("customer_card_${customer.id}")
     ) {
@@ -963,16 +990,23 @@ fun CustomerCard(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 1. Small Initial Circle Avatar (with non-height-expanding overlay badges for NEW/Edited & AI)
+            // 1. Initial Circle Avatar (blinks orange directly when customer details are missing)
             Box(
                 modifier = Modifier.size(34.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(31.dp)
                         .clip(CircleShape)
-                        .background(avatarBg),
+                        .background(avatarBg)
+                        .then(
+                            if (hasMissingDetails) {
+                                Modifier.testTag("customer_missing_avatar_${customer.id}")
+                            } else {
+                                Modifier
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -981,32 +1015,6 @@ fun CustomerCard(
                         fontWeight = FontWeight.ExtraBold,
                         color = avatarFg
                     )
-                }
-
-                // NEW / EDITED micro-badge tucked on top-right of avatar (zero height impact)
-                if (isNew || isEdited) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isNew) SuccessGreen else WaterAqua,
-                        border = BorderStroke(1.dp, Color.White),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .size(13.dp)
-                            .clickable {
-                                if (isNew) onDismissNew() else onDismissEdited()
-                            }
-                            .testTag(if (isNew) "new_customer_badge_${customer.id}" else "edited_customer_badge_${customer.id}")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (isNew) "N" else "E",
-                                fontSize = 7.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White,
-                                lineHeight = 7.sp
-                            )
-                        }
-                    }
                 }
 
                 // AI suggestion micro-badge tucked on bottom-right of avatar (zero height impact)
@@ -1034,165 +1042,187 @@ fun CustomerCard(
                 }
             }
 
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(7.dp))
 
-            // 2. Customer Name + Mobile Number stacked directly underneath
+            // 2. Main 2-Line Block:
+            //    Line 1: Customer Name + NEW / EDITED / INACTIVE badge
+            //    Line 2: Mobile Number + Status + Clear/Dues + Call/WhatsApp/Delivery buttons on ONE single horizontal line
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 4.dp),
-                verticalArrangement = Arrangement.Center
+                    .padding(end = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
             ) {
-                Text(
-                    text = customer.name,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (customer.active) WaterNavyDark else TextSecondaryDark,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = customer.phone.ifBlank { "-" },
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = TextSecondaryDark,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            // 3. Status + Dues Amount
-            Column(
-                modifier = Modifier
-                    .width(56.dp)
-                    .padding(end = 3.dp),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = if (customer.active) SuccessGreenLight else ErrorRedLight
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
-                        text = if (customer.active) "Active" else "Inactive",
-                        fontSize = 7.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (customer.active) SuccessGreen else ErrorRed,
+                        text = customer.name,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (customer.active) WaterNavyDark else TextSecondaryDark,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                }
-                Text(
-                    text = if (effectiveDue > 0.01) "Rs.${effectiveDue.toInt()}" else "Clear",
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (effectiveDue > 0.01) ErrorRed else SuccessGreen,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            // 4. Blinking Orange Missing-Detail Dot (compact slot)
-            if (hasMissingDetails) {
-                Box(
-                    modifier = Modifier
-                        .width(12.dp)
-                        .fillMaxHeight(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    BlinkingOrangeDot(
-                        dotSize = 7.dp,
-                        description = "Missing details: ${missingDetails.joinToString(", ")}",
-                        modifier = Modifier.testTag("customer_missing_dot_${customer.id}")
-                    )
-                }
-            } else {
-                Spacer(modifier = Modifier.width(3.dp))
-            }
-
-            // 5. Compact Square Quick Action Buttons: Call, WhatsApp, Delivery
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                // Call square button
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = WaterSkyLight,
-                    modifier = Modifier
-                        .size(25.dp)
-                        .clickable {
-                            val phoneNum = com.example.util.PhoneFormatUtil.normalizeDialNumber(customer.phone)
-                            if (phoneNum.isNotBlank()) {
-                                val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNum"))
-                                try { context.startActivity(intent) } catch (_: Exception) {}
-                            } else {
-                                Toast.makeText(context, "No phone number saved", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        .testTag("customer_call_${customer.id}")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Call,
-                            contentDescription = "Call Customer",
-                            tint = WaterNavyPrimary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                }
-
-                // WhatsApp square button
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = SuccessGreenLight,
-                    modifier = Modifier
-                        .size(25.dp)
-                        .clickable {
-                            val rawNum = if (customer.whatsapp.isNotBlank()) customer.whatsapp else customer.phone
-                            val targetNum = com.example.util.PhoneFormatUtil.normalizeWhatsAppNumber(rawNum)
-                            if (targetNum.isNotBlank()) {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$targetNum"))
-                                try { context.startActivity(intent) } catch (_: Exception) {
-                                    Toast.makeText(context, "WhatsApp not available", Toast.LENGTH_SHORT).show()
-                                }
-                            } else {
-                                Toast.makeText(context, "No WhatsApp/phone number saved", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        .testTag("customer_whatsapp_${customer.id}")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Chat,
-                            contentDescription = "WhatsApp",
-                            tint = SuccessGreen,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                }
-
-                // Delivery square button
-                if (!isViewOnly) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = WaterNavyPrimary,
-                        modifier = Modifier
-                            .size(25.dp)
-                            .clickable(onClick = onDeliver)
-                            .testTag("customer_deliver_${customer.id}")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.LocalShipping,
-                                contentDescription = "Deliver",
-                                tint = Color.White,
-                                modifier = Modifier.size(13.dp)
+                    if (!customer.active) {
+                        // Crisp "INACTIVE" pill badge styled identically to the "NEW" badge (no red card border)
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = ErrorRed,
+                            modifier = Modifier.testTag("inactive_customer_badge_${customer.id}")
+                        ) {
+                            Text(
+                                text = "INACTIVE",
+                                fontSize = 7.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                             )
+                        }
+                    }
+                    if (isNew) {
+                        NewItemBadge(
+                            onClick = onDismissNew,
+                            modifier = Modifier.testTag("new_customer_badge_${customer.id}")
+                        )
+                    } else if (isEdited) {
+                        EditedItemBadge(
+                            onClick = onDismissEdited,
+                            modifier = Modifier.testTag("edited_customer_badge_${customer.id}")
+                        )
+                    }
+                }
+
+                // Bottom single horizontal line: Phone + Active/Inactive + Clear/Due + Call/WhatsApp/Delivery buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = customer.phone.ifBlank { "-" },
+                        fontSize = 8.8.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextSecondaryDark,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (customer.active) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = SuccessGreenLight
+                        ) {
+                            Text(
+                                text = "Active",
+                                fontSize = 7.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SuccessGreen,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = if (effectiveDue > 0.01) "Rs.${effectiveDue.toInt()}" else "Clear",
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (effectiveDue > 0.01) ErrorRed else SuccessGreen,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+
+                    // Compact Square Quick Action Buttons: Call, WhatsApp, Delivery
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        // Call square button
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = WaterSkyLight,
+                            modifier = Modifier
+                                .size(23.dp)
+                                .clickable {
+                                    val phoneNum = com.example.util.PhoneFormatUtil.normalizeDialNumber(customer.phone)
+                                    if (phoneNum.isNotBlank()) {
+                                        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNum"))
+                                        try { context.startActivity(intent) } catch (_: Exception) {}
+                                    } else {
+                                        Toast.makeText(context, "No phone number saved", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                .testTag("customer_call_${customer.id}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Call,
+                                    contentDescription = "Call Customer",
+                                    tint = WaterNavyPrimary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+
+                        // WhatsApp square button
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = SuccessGreenLight,
+                            modifier = Modifier
+                                .size(23.dp)
+                                .clickable {
+                                    val rawNum = if (customer.whatsapp.isNotBlank()) customer.whatsapp else customer.phone
+                                    val targetNum = com.example.util.PhoneFormatUtil.normalizeWhatsAppNumber(rawNum)
+                                    if (targetNum.isNotBlank()) {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$targetNum"))
+                                        try { context.startActivity(intent) } catch (_: Exception) {
+                                            Toast.makeText(context, "WhatsApp not available", Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else {
+                                        Toast.makeText(context, "No WhatsApp/phone number saved", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                .testTag("customer_whatsapp_${customer.id}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Chat,
+                                    contentDescription = "WhatsApp",
+                                    tint = SuccessGreen,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+
+                        // Delivery square button
+                        if (!isViewOnly) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = WaterNavyPrimary,
+                                modifier = Modifier
+                                    .size(23.dp)
+                                    .clickable(onClick = onDeliver)
+                                    .testTag("customer_deliver_${customer.id}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.LocalShipping,
+                                        contentDescription = "Deliver",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -101,7 +101,8 @@ object RtdbSyncHelper {
         "workerId",
         "workerName",
         "googleEmail",
-        "lastError"
+        "lastError",
+        "promisedPaymentDate"
     )
 
     /**

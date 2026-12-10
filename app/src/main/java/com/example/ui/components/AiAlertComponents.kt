@@ -485,7 +485,7 @@ fun AiAlertsInsightsDialog(
     onShareText: (String) -> Unit = {}
 ) {
     val lang = settings.language
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Assistant, 1 = Alerts
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Alerts (default), 1 = Assistant
     var selectedRoleFilter by remember { mutableStateOf<AiRole?>(null) }
     var focusedAlert by remember { mutableStateOf<AiAlertItem?>(null) }
     var chatInput by remember { mutableStateOf("") }
@@ -648,7 +648,7 @@ fun AiAlertsInsightsDialog(
                             }
                         }
 
-                        // Compact 2-Tab Switcher: Assistant vs Alerts & Audit
+                        // Compact 2-Tab Switcher: Alerts (Default) first, then Assistant
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -658,8 +658,8 @@ fun AiAlertsInsightsDialog(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             listOf(
-                                0 to (if (lang == AiLanguage.ROMAN_URDU) "Assistant & Summary" else "Assistant & Summary"),
-                                1 to (if (alerts.isNotEmpty()) "Alerts & Audit (${alerts.size})" else "Alerts & Audit")
+                                0 to (if (alerts.isNotEmpty()) "Alerts & Audit (${alerts.size})" else "Alerts & Audit"),
+                                1 to "Assistant"
                             ).forEach { (idx, label) ->
                                 val selected = activeTab == idx
                                 Surface(
@@ -668,7 +668,7 @@ fun AiAlertsInsightsDialog(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clickable { activeTab = idx }
-                                        .testTag(if (idx == 0) "ai_tab_assistant" else "ai_tab_alerts")
+                                        .testTag(if (idx == 0) "ai_tab_alerts" else "ai_tab_assistant")
                                 ) {
                                     Box(
                                         modifier = Modifier.padding(vertical = 5.dp),
@@ -687,8 +687,8 @@ fun AiAlertsInsightsDialog(
                             }
                         }
 
-                        // Compact Role Filter Pills (visible on Alerts tab)
-                        if (activeTab == 1) {
+                        // Compact Role Filter Pills (visible on Alerts tab — index 0)
+                        if (activeTab == 0) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -733,9 +733,9 @@ fun AiAlertsInsightsDialog(
                     }
                 }
 
-                if (activeTab == 0) {
+                if (activeTab == 1) {
                     // =========================================================================
-                    // TAB 1: PROACTIVE AI ASSISTANT + TODAY'S SUMMARY & SHARE + CHAT
+                    // TAB 2: CLEAN "CHAT WITH AI" ASSISTANT
                     // =========================================================================
                     val chatScrollState = rememberScrollState()
                     LaunchedEffect(chatMessages.size, chatMessages.lastOrNull()?.text?.length) {
@@ -746,137 +746,54 @@ fun AiAlertsInsightsDialog(
                         modifier = Modifier
                             .weight(1f, fill = false)
                             .verticalScroll(chatScrollState)
-                            .padding(11.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // 1. Live Daily Plant Brief Card (Effortless daily delivery & expense oversight)
-                        Card(
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color.White),
-                            border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth()
+                        // 1. Clean Heading: Chat with AI
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = WaterNavyPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Chat with AI",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = WaterNavyPrimary
+                                )
+                            }
+                            if (chatMessages.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ErrorRedLight.copy(alpha = 0.7f),
+                                    modifier = Modifier.clickable { onClearChat() }
                                 ) {
                                     Text(
-                                        text = if (lang == AiLanguage.ROMAN_URDU) "Aaj ka Live Hisaab" else "Today's Live Overview",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = WaterNavyPrimary
+                                        text = "Clear",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ErrorRed,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                     )
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = if (auditCount == 0) SuccessGreenLight else AiAuditLightRedBg
-                                    ) {
-                                        Text(
-                                            text = if (auditCount == 0) {
-                                                if (lang == AiLanguage.ROMAN_URDU) "Sab Smooth Hai" else "All Clear"
-                                            } else {
-                                                "$auditCount Audit"
-                                            },
-                                            fontSize = 8.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = if (auditCount == 0) SuccessGreen else AiAuditDarkRedText,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    AiBriefMetricPill(
-                                        label = "Sale (${dailyBrief.todayDeliveriesCount})",
-                                        value = "Rs.${dailyBrief.todaySales.toInt()}",
-                                        accent = WaterNavyPrimary,
-                                        bg = WaterSkyLight,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    AiBriefMetricPill(
-                                        label = "Expenses",
-                                        value = "Rs.${dailyBrief.todayExpenses.toInt()}",
-                                        accent = ErrorRed,
-                                        bg = ErrorRedLight.copy(alpha = 0.65f),
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    AiBriefMetricPill(
-                                        label = "Cash Hand",
-                                        value = "Rs.${dailyBrief.liveCashInHand.toInt()}",
-                                        accent = SuccessGreen,
-                                        bg = SuccessGreenLight.copy(alpha = 0.75f),
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-
-                                // Primary 1-Tap Today's Summary & Direct Share Row
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Button(
-                                        onClick = {
-                                            onSendChatMessage(
-                                                if (lang == AiLanguage.ROMAN_URDU) "Aaj ki summary do" else "Give me today's summary"
-                                            )
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = WaterNavyPrimary, contentColor = Color.White),
-                                        shape = RoundedCornerShape(8.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                        modifier = Modifier
-                                            .weight(1.2f)
-                                            .height(34.dp)
-                                            .testTag("ai_btn_today_summary")
-                                    ) {
-                                        Icon(Icons.Default.Summarize, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = if (lang == AiLanguage.ROMAN_URDU) "Aaj ki Summary" else "Today's Summary",
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (todaySummaryText.isNotBlank()) {
-                                                onShareText(todaySummaryText)
-                                            }
-                                        },
-                                        enabled = todaySummaryText.isNotBlank(),
-                                        border = BorderStroke(1.dp, SuccessGreen),
-                                        shape = RoundedCornerShape(8.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(34.dp)
-                                            .testTag("ai_btn_share_today_summary")
-                                    ) {
-                                        Icon(Icons.Default.Share, contentDescription = "Share Summary", tint = SuccessGreen, modifier = Modifier.size(14.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = if (lang == AiLanguage.ROMAN_URDU) "Share Karein" else "Share",
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = SuccessGreen,
-                                            maxLines = 1
-                                        )
-                                    }
                                 }
                             }
                         }
 
-                        // 2. Quick Assistant Prompt Chips
+                        // 2. Short Question Chips
                         val quickPrompts = remember(lang) {
                             if (lang == AiLanguage.ROMAN_URDU) {
                                 listOf(
+                                    "Aaj ki summary do",
                                     "Aaj ke kharchay batao",
                                     "Udhaar kis se lena hai?",
                                     "Stock check karo",
@@ -884,6 +801,7 @@ fun AiAlertsInsightsDialog(
                                 )
                             } else {
                                 listOf(
+                                    "Today's summary",
                                     "Today's expenses",
                                     "Pending receivables",
                                     "Check low stock",
@@ -895,7 +813,7 @@ fun AiAlertsInsightsDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             quickPrompts.forEach { prompt ->
@@ -909,57 +827,17 @@ fun AiAlertsInsightsDialog(
                                 ) {
                                     Text(
                                         text = prompt,
-                                        fontSize = 9.sp,
+                                        fontSize = 9.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = WaterNavyPrimary,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                    )
-                                }
-                            }
-                            if (chatMessages.isNotEmpty()) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = ErrorRedLight.copy(alpha = 0.6f),
-                                    modifier = Modifier.clickable { onClearChat() }
-                                ) {
-                                    Text(
-                                        text = "Clear",
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = ErrorRed,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                     )
                                 }
                             }
                         }
 
-                        // 3. Chat History Feed (with direct Share icon on every AI assistant reply!)
-                        if (chatMessages.isEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color.White,
-                                border = BorderStroke(0.6.dp, BorderLight),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Default.Assistant, contentDescription = null, tint = WaterAqua, modifier = Modifier.size(20.dp))
-                                    Text(
-                                        text = if (lang == AiLanguage.ROMAN_URDU) {
-                                            "Mujh se kuch bhi poochain — jaise 'Aaj ki summary do', 'Aaj ke kharchay', ya 'Udhaar list'. Har jawab 1-click mein share kar sakte hain."
-                                        } else {
-                                            "Ask me anything — e.g. 'Today's summary', 'Today's expenses', or 'Top udhaar'. Every summary can be shared in 1 tap."
-                                        },
-                                        fontSize = 10.sp,
-                                        color = TextSecondaryDark,
-                                        lineHeight = 14.sp
-                                    )
-                                }
-                            }
-                        } else {
+                        // 3. Chat Messages (only shown when conversation starts)
+                        if (chatMessages.isNotEmpty()) {
                             chatMessages.forEach { msg ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1001,7 +879,7 @@ fun AiAlertsInsightsDialog(
                                                 )
                                             }
 
-                                            // Direct Share button on every completed AI assistant reply!
+                                            // Direct Share button on every completed AI assistant reply
                                             if (!msg.isUser && !msg.isStreaming && msg.text.isNotBlank()) {
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
@@ -1021,7 +899,7 @@ fun AiAlertsInsightsDialog(
                                                         ) {
                                                             Icon(Icons.Default.Share, contentDescription = "Share Reply", tint = SuccessGreen, modifier = Modifier.size(12.dp))
                                                             Text(
-                                                                text = if (lang == AiLanguage.ROMAN_URDU) "Share" else "Share",
+                                                                text = "Share",
                                                                 fontSize = 8.5.sp,
                                                                 fontWeight = FontWeight.ExtraBold,
                                                                 color = SuccessGreen
@@ -1037,7 +915,7 @@ fun AiAlertsInsightsDialog(
                         }
                     }
 
-                    // 4. Compact Bottom Chat Input Bar
+                    // 4. Clean Bottom Chat Input Bar
                     Surface(
                         color = Color.White,
                         tonalElevation = 2.dp,
@@ -1055,7 +933,7 @@ fun AiAlertsInsightsDialog(
                                 onValueChange = { chatInput = it },
                                 placeholder = {
                                     Text(
-                                        text = if (lang == AiLanguage.ROMAN_URDU) "Likhein: Aaj ki summary do..." else "Ask: Today's summary...",
+                                        text = "Type your question...",
                                         fontSize = 10.5.sp,
                                         color = TextMuted
                                     )
@@ -1092,7 +970,7 @@ fun AiAlertsInsightsDialog(
                     }
                 } else {
                     // =========================================================================
-                    // TAB 2: AUDIT ALERTS & ONLINE DEEP INSIGHTS
+                    // TAB 1 (DEFAULT): AUDIT ALERTS & ONLINE DEEP INSIGHTS
                     // =========================================================================
                     Column(
                         modifier = Modifier

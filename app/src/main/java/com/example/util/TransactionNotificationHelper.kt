@@ -411,6 +411,58 @@ object TransactionNotificationHelper {
         }
     }
 
+    fun postPromisedPaymentDueNotification(
+        context: Context,
+        deliveryId: String,
+        deliveryNumber: String,
+        customerName: String,
+        amountDue: Double,
+        promisedDate: String
+    ): Boolean {
+        if (!isNotificationsEnabled(context) || !hasNotificationPermission(context)) return false
+        createNotificationChannel(context)
+        return try {
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("notification_tx_type", "delivery")
+                putExtra("notification_tx_id", deliveryId)
+            }
+            val notifKey = "promised_payment_${deliveryId}_$promisedDate"
+            val notifId = notifKey.hashCode()
+            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                notifId,
+                launchIntent,
+                pendingFlags
+            )
+
+            val title = "Payment Due Today: $customerName"
+            val body = "Aaj $customerName ne Rs. ${amountDue.toInt()} (${deliveryNumber.ifBlank { "Credit" }}) ki payment karni hai (Scheduled: $promisedDate). Tap kar ke receive ya reschedule karein."
+            val notification = NotificationCompat.Builder(context, CASH_CLOSING_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification_water)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+            true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Promised payment notification permission missing: ${e.message}")
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to show promised payment notification: ${e.message}")
+            false
+        }
+    }
+
     fun scheduleBackgroundSyncWorker(context: Context) {
         if (!isNotificationsEnabled(context)) {
             try {

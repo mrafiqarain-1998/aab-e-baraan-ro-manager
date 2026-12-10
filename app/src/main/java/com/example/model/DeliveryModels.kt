@@ -79,7 +79,8 @@ data class Delivery(
     val editHistory: List<RecordEditHistoryEntry> = emptyList(),
     val viewedBy: List<RecordViewEntry> = emptyList(),
     val linkedOrderId: String = "",
-    val linkedOrderNumber: String = ""
+    val linkedOrderNumber: String = "",
+    val promisedPaymentDate: String = "" // YYYY-MM-DD scheduled payment date for credit/partial dues
 )
 
 enum class DeliveryPackagingUnit(

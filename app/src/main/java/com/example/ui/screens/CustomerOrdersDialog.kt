@@ -6,9 +6,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -63,10 +65,12 @@ fun CustomerOrdersDialog(
     val bottleSizes by viewModel.bottleSizes.collectAsState()
     val inventory by viewModel.inventory.collectAsState()
 
-    val canAddOrder = viewModel.hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.ADD)
-    val canEditOrder = viewModel.hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.EDIT)
-    val canCancelOrder = viewModel.hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.DELETE)
-    val canDeliverOrder = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)
+    val currentUser by viewModel.currentUser.collectAsState()
+    val isAdminUser = currentUser.role == UserRole.ADMIN || currentUser.isSuperAdmin
+    val canAddOrder = isAdminUser || viewModel.hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.ADD)
+    val canEditOrder = isAdminUser || viewModel.hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.EDIT)
+    val canCancelOrder = isAdminUser || viewModel.hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.DELETE)
+    val canDeliverOrder = isAdminUser || viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)
 
     val selectableOptions = remember(bottleSizes, inventory) {
         buildDeliverySelectableOptions(bottleSizes, inventory)
@@ -297,7 +301,7 @@ fun CustomerOrdersDialog(
                     contentPadding = PaddingValues(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 1. COMPACT SMART-ALIGNED ADD / EDIT ORDER FORM
+                    // 1. NEW-DELIVERY-STYLE ADD / EDIT ORDER FORM
                     item(key = "order_form_section") {
                         AnimatedVisibility(visible = showForm) {
                             Card(
@@ -305,228 +309,107 @@ fun CustomerOrdersDialog(
                                 colors = CardDefaults.cardColors(containerColor = Color.White),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (editingOrder != null) WarningOrange.copy(alpha = 0.45f) else WaterAqua.copy(alpha = 0.35f)
+                                    if (editingOrder != null) WarningOrange.copy(alpha = 0.5f) else WaterNavyPrimary.copy(alpha = 0.25f)
                                 ),
                                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(7.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = if (editingOrder != null) "Edit Order (${editingOrder!!.orderNumber})" else "New Customer Order",
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = if (editingOrder != null) WarningOrange else WaterNavyPrimary
-                                        )
-                                        TextButton(
-                                            onClick = {
-                                                editingOrder = null
-                                                showForm = false
-                                                formError = null
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                            modifier = Modifier.height(26.dp)
-                                        ) {
-                                            Text("Close", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = TextSecondaryDark)
-                                        }
-                                    }
-
-                                    // Row 1: Auto Order Number + Delivery Date
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        CompactFormTextField(
-                                            value = orderNumberText,
-                                            onValueChange = {},
-                                            label = "Order # (Auto)",
-                                            readOnly = true,
-                                            height = 40.dp,
-                                            modifier = Modifier
-                                                .weight(0.85f)
-                                                .testTag("order_number_field")
-                                        )
-                                        CompactFormTextField(
-                                            value = deliveryDate,
-                                            onValueChange = { deliveryDate = it },
-                                            label = "Delivery Date*",
-                                            height = 40.dp,
-                                            trailingIcon = {
-                                                IconButton(
-                                                    onClick = {
-                                                        openDatePicker(deliveryDate) { picked -> deliveryDate = picked }
-                                                    },
-                                                    modifier = Modifier.size(30.dp)
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.CalendarMonth,
-                                                        contentDescription = "Pick Delivery Date",
-                                                        tint = WaterNavyPrimary,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .weight(1.15f)
-                                                .testTag("order_date_field")
-                                        )
-                                    }
-
-                                    // Row 2: Customer Dropdown Selector
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    // Navy Top Strip matching NewDeliveryScreen: Order # + Calendar Date Button
                                     Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = Color(0xFFF8FAFC),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (selectedCustomer != null) WaterNavyPrimary.copy(alpha = 0.45f) else BorderLight
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(42.dp)
-                                            .clickable { showCustomerPicker = true }
-                                            .testTag("order_customer_dropdown")
+                                        color = if (editingOrder != null) Color(0xFFB45309) else WaterNavyPrimary,
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
                                             modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(horizontal = 10.dp),
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Person,
-                                                    contentDescription = null,
-                                                    tint = WaterNavyPrimary,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = selectedCustomer?.let { "${it.name} (${it.area})" }
-                                                        ?: "Select Customer (گاہک منتخب کریں)*",
-                                                    fontSize = 10.5.sp,
-                                                    fontWeight = if (selectedCustomer != null) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (selectedCustomer != null) TextPrimaryDark else TextMuted,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Icon(
-                                                Icons.Default.ArrowDropDown,
-                                                contentDescription = "Select Customer",
-                                                tint = WaterNavyPrimary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-
-                                    // Row 3: Bottle Sizes & Qty Header + "+" Button
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Bottle Sizes & Qty*",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = WaterNavyPrimary
-                                        )
-                                        val unusedOption = selectableOptions.firstOrNull { opt ->
-                                            lineDrafts.none { it.option.rateKey == opt.rateKey }
-                                        }
-                                        Surface(
-                                            onClick = {
-                                                val optToAdd = unusedOption ?: selectableOptions.firstOrNull()
-                                                if (optToAdd != null) {
-                                                    lineDrafts = lineDrafts + OrderLineDraft(nextLineId++, optToAdd, "1")
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (editingOrder != null) "Edit Order" else "Add New Order",
+                                                        color = Color.White,
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                    Surface(
+                                                        shape = RoundedCornerShape(5.dp),
+                                                        color = Color.White.copy(alpha = 0.18f),
+                                                        modifier = Modifier.testTag("order_number_field")
+                                                    ) {
+                                                        Text(
+                                                            text = orderNumberText,
+                                                            color = WaterCyanBright,
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                                        )
+                                                    }
                                                 }
-                                            },
-                                            enabled = selectableOptions.isNotEmpty(),
-                                            shape = RoundedCornerShape(7.dp),
-                                            color = WaterSkyLight,
-                                            border = BorderStroke(0.8.dp, WaterBlueDeep.copy(alpha = 0.35f)),
-                                            modifier = Modifier.testTag("btn_add_order_bottle_size")
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Add,
-                                                    contentDescription = "Add Bottle Size",
-                                                    tint = WaterNavyPrimary,
-                                                    modifier = Modifier.size(13.dp)
-                                                )
                                                 Text(
-                                                    text = "Add Size",
+                                                    text = if (deliveryDate == todayStr) "Delivery Date: $deliveryDate (Today)" else "Delivery Date: $deliveryDate",
+                                                    color = WaterSkyLight.copy(alpha = 0.9f),
                                                     fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = WaterNavyPrimary
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1
                                                 )
                                             }
-                                        }
-                                    }
 
-                                    // Dynamic Bottle Size + Qty Rows
-                                    lineDrafts.forEachIndexed { idx, draft ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            CompactDropdownField(
-                                                label = "Bottle Size",
-                                                selectedText = draft.option.displayName,
-                                                options = selectableOptions,
-                                                optionLabel = { it.displayName },
-                                                onOptionSelected = { pickedOpt ->
-                                                    lineDrafts = lineDrafts.mapIndexed { i, d ->
-                                                        if (i == idx) d.copy(option = pickedOpt) else d
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                // Calendar Icon Date Selector (same style as NewDeliveryScreen)
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = Color.White.copy(alpha = 0.16f),
+                                                    modifier = Modifier
+                                                        .clickable {
+                                                            openDatePicker(deliveryDate) { picked -> deliveryDate = picked }
+                                                        }
+                                                        .testTag("order_date_field")
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.CalendarMonth,
+                                                            contentDescription = "Select Delivery Date",
+                                                            tint = WaterCyanBright,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Text(
+                                                            text = deliveryDate,
+                                                            color = Color.White,
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            softWrap = false
+                                                        )
                                                     }
-                                                    formError = null
-                                                },
-                                                modifier = Modifier.weight(1.45f)
-                                            )
-                                            CompactFormTextField(
-                                                value = draft.qtyText,
-                                                onValueChange = { txt ->
-                                                    val clean = normalizeQtyDigits(txt)
-                                                    lineDrafts = lineDrafts.mapIndexed { i, d ->
-                                                        if (i == idx) d.copy(qtyText = clean) else d
-                                                    }
-                                                    formError = null
-                                                },
-                                                label = "Qty*",
-                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                height = 46.dp,
-                                                modifier = Modifier
-                                                    .weight(0.55f)
-                                                    .testTag("order_line_qty_$idx")
-                                            )
-                                            if (lineDrafts.size > 1) {
+                                                }
                                                 IconButton(
                                                     onClick = {
-                                                        lineDrafts = lineDrafts.filterIndexed { i, _ -> i != idx }
+                                                        editingOrder = null
+                                                        showForm = false
+                                                        formError = null
                                                     },
-                                                    modifier = Modifier.size(28.dp)
+                                                    modifier = Modifier.size(26.dp)
                                                 ) {
                                                     Icon(
-                                                        Icons.Default.Close,
-                                                        contentDescription = "Remove Size",
-                                                        tint = ErrorRed,
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "Close Order Form",
+                                                        tint = Color.White.copy(alpha = 0.85f),
                                                         modifier = Modifier.size(16.dp)
                                                     )
                                                 }
@@ -534,114 +417,377 @@ fun CustomerOrdersDialog(
                                         }
                                     }
 
-                                    // Row 4: Delivery Instruction
-                                    CompactFormTextField(
-                                        value = deliveryInstruction,
-                                        onValueChange = { deliveryInstruction = it },
-                                        label = "Delivery Instruction (ہدایات)",
-                                        placeholder = "e.g. Gate par rakh dena / 11 baje se pehle",
-                                        height = 40.dp,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("order_instruction_field")
-                                    )
-
-                                    if (formError != null) {
+                                    Column(
+                                        modifier = Modifier.padding(11.dp),
+                                        verticalArrangement = Arrangement.spacedBy(9.dp)
+                                    ) {
+                                        // Section 1: Select Customer (matching NewDeliveryScreen)
                                         Text(
-                                            text = formError!!,
-                                            fontSize = 9.5.sp,
+                                            text = "Select Customer",
+                                            fontSize = 10.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = ErrorRed
+                                            color = WaterNavyPrimary
                                         )
-                                    }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color(0xFFF8FAFC),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (selectedCustomer != null) WaterNavyPrimary else BorderLight
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 46.dp)
+                                                .clickable { showCustomerPicker = true }
+                                                .testTag("order_customer_dropdown")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 11.dp, vertical = 10.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Person,
+                                                        contentDescription = null,
+                                                        tint = WaterNavyPrimary,
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(7.dp))
+                                                    Text(
+                                                        text = selectedCustomer?.let { "${it.name} (${it.area})" }
+                                                            ?: "Tap to select customer...",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (selectedCustomer != null) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (selectedCustomer != null) TextPrimaryDark else TextMuted,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Icon(
+                                                    Icons.Default.ArrowDropDown,
+                                                    contentDescription = "Select Customer",
+                                                    tint = WaterNavyPrimary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
 
-                                    // Row 5: Submit Button
-                                    Button(
-                                        onClick = {
-                                            val cust = selectedCustomer
-                                            // Merge duplicate size selections cleanly if user selected same size twice
-                                            val groupedItems = linkedMapOf<String, CustomerOrderItem>()
-                                            lineDrafts.forEach { d ->
-                                                val q = d.qtyText.toIntOrNull() ?: 0
-                                                if (q > 0) {
-                                                    val key = d.option.rateKey
-                                                    val prev = groupedItems[key]
-                                                    groupedItems[key] = if (prev != null) {
-                                                        prev.copy(orderedQty = prev.orderedQty + q)
-                                                    } else {
-                                                        CustomerOrderItem(
-                                                            bottleSizeId = d.option.bottleSizeId,
-                                                            variantId = d.option.variantId,
-                                                            packSize = d.option.packSize,
-                                                            rateKey = d.option.rateKey,
-                                                            bottleName = d.option.displayName,
-                                                            orderedQty = q,
-                                                            deliveredQty = 0
+                                        selectedCustomer?.let { cust ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = WaterSkyLight.copy(alpha = 0.6f),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "${cust.phone} • ${cust.area}",
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = WaterNavyPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Text(
+                                                        text = if (cust.currentBalance > 0) "Due Rs. ${cust.currentBalance.toInt()}" else "Clear",
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (cust.currentBalance > 0) ErrorRed else SuccessGreen
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        // Section 2: Quick Bottle Size Selector (identical to NewDeliveryScreen)
+                                        Text(
+                                            text = "Select Bottle Size (بوتل سائز منتخب کریں)",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = WaterNavyPrimary
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            selectableOptions.forEach { option ->
+                                                val isAdded = lineDrafts.any { it.option.rateKey == option.rateKey }
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (isAdded) SuccessGreen else WaterNavyPrimary,
+                                                    modifier = Modifier
+                                                        .height(34.dp)
+                                                        .clickable {
+                                                            if (!isAdded) {
+                                                                lineDrafts = lineDrafts + OrderLineDraft(nextLineId++, option, "1")
+                                                                formError = null
+                                                            }
+                                                        }
+                                                        .testTag("order_size_btn_${option.rateKey}")
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (isAdded) Icons.Default.Check else Icons.Default.Add,
+                                                            contentDescription = if (isAdded) "Added" else "Add Size",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(13.dp)
+                                                        )
+                                                        Text(
+                                                            text = option.shortName,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color.White,
+                                                            maxLines = 1,
+                                                            softWrap = false
                                                         )
                                                     }
                                                 }
                                             }
-                                            val validItems = groupedItems.values.toList()
-                                            when {
-                                                cust == null -> formError = "Please select a customer."
-                                                validItems.isEmpty() -> formError = "Enter quantity > 0 for at least one bottle size."
-                                                else -> {
-                                                    val editTarget = editingOrder
-                                                    if (editTarget == null) {
-                                                        viewModel.addCustomerOrder(
-                                                            customerId = cust.id,
-                                                            deliveryDate = deliveryDate,
-                                                            items = validItems,
-                                                            deliveryInstruction = deliveryInstruction,
-                                                            explicitOrderNumber = orderNumberText
-                                                        ) { ok, msg ->
-                                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                            if (ok) {
-                                                                editingOrder = null
-                                                                showForm = false
-                                                                selectedCustomer = null
-                                                                deliveryInstruction = ""
-                                                                formError = null
-                                                            }
+                                        }
+
+                                        if (lineDrafts.isEmpty()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = WaterSkySurface,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = "Tap any bottle size button above to add quantity.",
+                                                    fontSize = 9.5.sp,
+                                                    color = TextSecondaryDark,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                                                )
+                                            }
+                                        } else {
+                                            lineDrafts.forEachIndexed { idx, draft ->
+                                                val qtyInt = draft.qtyText.toIntOrNull() ?: 0
+                                                Surface(
+                                                    shape = RoundedCornerShape(9.dp),
+                                                    color = WaterSkySurface,
+                                                    border = BorderStroke(0.8.dp, BorderLight),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = draft.option.displayName,
+                                                                fontSize = 10.5.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                color = WaterNavyPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = "Order Quantity",
+                                                                fontSize = 8.5.sp,
+                                                                color = TextSecondaryDark
+                                                            )
                                                         }
-                                                    } else {
-                                                        viewModel.updateCustomerOrder(
-                                                            orderId = editTarget.id,
-                                                            customerId = cust.id,
-                                                            deliveryDate = deliveryDate,
-                                                            items = validItems,
-                                                            deliveryInstruction = deliveryInstruction
-                                                        ) { ok, msg ->
-                                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                            if (ok) {
-                                                                editingOrder = null
-                                                                showForm = false
-                                                                formError = null
+
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                        ) {
+                                                            Surface(
+                                                                onClick = {
+                                                                    val next = (qtyInt - 1).coerceAtLeast(1)
+                                                                    lineDrafts = lineDrafts.mapIndexed { i, d ->
+                                                                        if (i == idx) d.copy(qtyText = next.toString()) else d
+                                                                    }
+                                                                },
+                                                                shape = RoundedCornerShape(7.dp),
+                                                                color = Color.White,
+                                                                border = BorderStroke(1.dp, BorderLight),
+                                                                modifier = Modifier.size(30.dp)
+                                                            ) {
+                                                                Box(contentAlignment = Alignment.Center) {
+                                                                    Icon(Icons.Default.Remove, contentDescription = "Decrease", tint = WaterNavyPrimary, modifier = Modifier.size(15.dp))
+                                                                }
+                                                            }
+
+                                                            CompactFormTextField(
+                                                                value = draft.qtyText,
+                                                                onValueChange = { txt ->
+                                                                    val clean = normalizeQtyDigits(txt)
+                                                                    lineDrafts = lineDrafts.mapIndexed { i, d ->
+                                                                        if (i == idx) d.copy(qtyText = clean) else d
+                                                                    }
+                                                                    formError = null
+                                                                },
+                                                                label = "",
+                                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                                height = 34.dp,
+                                                                modifier = Modifier
+                                                                    .width(54.dp)
+                                                                    .testTag("order_line_qty_$idx")
+                                                            )
+
+                                                            Surface(
+                                                                onClick = {
+                                                                    val next = (qtyInt + 1).coerceAtMost(9999)
+                                                                    lineDrafts = lineDrafts.mapIndexed { i, d ->
+                                                                        if (i == idx) d.copy(qtyText = next.toString()) else d
+                                                                    }
+                                                                },
+                                                                shape = RoundedCornerShape(7.dp),
+                                                                color = WaterNavyPrimary,
+                                                                modifier = Modifier.size(30.dp)
+                                                            ) {
+                                                                Box(contentAlignment = Alignment.Center) {
+                                                                    Icon(Icons.Default.Add, contentDescription = "Increase", tint = Color.White, modifier = Modifier.size(15.dp))
+                                                                }
+                                                            }
+
+                                                            IconButton(
+                                                                onClick = {
+                                                                    lineDrafts = lineDrafts.filterIndexed { i, _ -> i != idx }
+                                                                },
+                                                                modifier = Modifier.size(28.dp)
+                                                            ) {
+                                                                Icon(
+                                                                    Icons.Default.DeleteOutline,
+                                                                    contentDescription = "Remove Size",
+                                                                    tint = ErrorRed,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
                                                             }
                                                         }
                                                     }
                                                 }
                                             }
-                                        },
-                                        colors = waterPrimaryButtonColors(),
-                                        shape = RoundedCornerShape(9.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(40.dp)
-                                            .testTag("btn_submit_customer_order")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (editingOrder != null) Icons.Default.Save else Icons.Default.CheckCircle,
-                                            contentDescription = null,
-                                            tint = WaterSkyButtonContent,
-                                            modifier = Modifier.size(16.dp)
+                                        }
+
+                                        // Section 3: Delivery Instruction
+                                        CompactFormTextField(
+                                            value = deliveryInstruction,
+                                            onValueChange = { deliveryInstruction = it },
+                                            label = "Delivery Instruction (ہدایات)",
+                                            placeholder = "e.g. Gate par rakh dena / 11 baje se pehle",
+                                            height = 40.dp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("order_instruction_field")
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (editingOrder != null) "Update Order" else "Submit Order",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
+
+                                        if (formError != null) {
+                                            Text(
+                                                text = formError!!,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = ErrorRed
+                                            )
+                                        }
+
+                                        // Submit Button
+                                        Button(
+                                            onClick = {
+                                                val cust = selectedCustomer
+                                                val groupedItems = linkedMapOf<String, CustomerOrderItem>()
+                                                lineDrafts.forEach { d ->
+                                                    val q = d.qtyText.toIntOrNull() ?: 0
+                                                    if (q > 0) {
+                                                        val key = d.option.rateKey
+                                                        val prev = groupedItems[key]
+                                                        groupedItems[key] = if (prev != null) {
+                                                            prev.copy(orderedQty = prev.orderedQty + q)
+                                                        } else {
+                                                            CustomerOrderItem(
+                                                                bottleSizeId = d.option.bottleSizeId,
+                                                                variantId = d.option.variantId,
+                                                                packSize = d.option.packSize,
+                                                                rateKey = d.option.rateKey,
+                                                                bottleName = d.option.displayName,
+                                                                orderedQty = q,
+                                                                deliveredQty = 0
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                val validItems = groupedItems.values.toList()
+                                                when {
+                                                    cust == null -> formError = "Please select a customer."
+                                                    validItems.isEmpty() -> formError = "Enter quantity > 0 for at least one bottle size."
+                                                    else -> {
+                                                        val editTarget = editingOrder
+                                                        if (editTarget == null) {
+                                                            viewModel.addCustomerOrder(
+                                                                customerId = cust.id,
+                                                                deliveryDate = deliveryDate,
+                                                                items = validItems,
+                                                                deliveryInstruction = deliveryInstruction,
+                                                                explicitOrderNumber = orderNumberText
+                                                            ) { ok, msg ->
+                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                                if (ok) {
+                                                                    editingOrder = null
+                                                                    showForm = false
+                                                                    selectedCustomer = null
+                                                                    deliveryInstruction = ""
+                                                                    formError = null
+                                                                }
+                                                            }
+                                                        } else {
+                                                            viewModel.updateCustomerOrder(
+                                                                orderId = editTarget.id,
+                                                                customerId = cust.id,
+                                                                deliveryDate = deliveryDate,
+                                                                items = validItems,
+                                                                deliveryInstruction = deliveryInstruction
+                                                            ) { ok, msg ->
+                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                                if (ok) {
+                                                                    editingOrder = null
+                                                                    showForm = false
+                                                                    formError = null
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            colors = waterPrimaryButtonColors(),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(42.dp)
+                                                .testTag("btn_submit_customer_order")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (editingOrder != null) Icons.Default.Save else Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = WaterSkyButtonContent,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (editingOrder != null) "Update Order" else "Submit Order",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
                                     }
                                 }
                             }
