@@ -448,9 +448,20 @@ fun AiAlertDetailDialog(
 }
 
 /**
- * Central "AI Alerts & Insights" summary drawer/modal with role filter chips
- * (All, Accountant, Auditor, Manager, CEO), Roman Urdu / English toggle,
- * 1-click fixes, and Online Gemini Deep Analysis trigger.
+ * Compact live daily numbers shown at the top of the AI Assistant tab so the owner
+ * has effortless daily delivery, expense, and cash oversight without manual digging.
+ */
+data class AiDailyBriefStats(
+    val todaySales: Double = 0.0,
+    val todayDeliveriesCount: Int = 0,
+    val todayExpenses: Double = 0.0,
+    val liveCashInHand: Double = 0.0
+)
+
+/**
+ * Central "AI Business Assistant & Audit" modal with 2 clean tabs:
+ * 1. Assistant: Live Daily Brief, 1-tap "Aaj ki Summary" + direct Share, Quick Chips, and Interactive AI Chat.
+ * 2. Alerts: Role filter pills (All, Accountant, Auditor, Manager, CEO), Online Deep AI Analysis, and 1-click fixes.
  */
 @Composable
 fun AiAlertsInsightsDialog(
@@ -464,11 +475,20 @@ fun AiAlertsInsightsDialog(
     onOpenAiSettings: () -> Unit,
     onDismiss: () -> Unit,
     isAdmin: Boolean = true,
-    onMarkAsLearnedScoped: ((AiAlertItem, AiExceptionScope) -> Unit)? = null
+    onMarkAsLearnedScoped: ((AiAlertItem, AiExceptionScope) -> Unit)? = null,
+    chatMessages: List<AiChatMessage> = emptyList(),
+    isChatStreaming: Boolean = false,
+    todaySummaryText: String = "",
+    dailyBrief: AiDailyBriefStats = AiDailyBriefStats(),
+    onSendChatMessage: (String) -> Unit = {},
+    onClearChat: () -> Unit = {},
+    onShareText: (String) -> Unit = {}
 ) {
     val lang = settings.language
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Assistant, 1 = Alerts
     var selectedRoleFilter by remember { mutableStateOf<AiRole?>(null) }
     var focusedAlert by remember { mutableStateOf<AiAlertItem?>(null) }
+    var chatInput by remember { mutableStateOf("") }
 
     val filteredAlerts = remember(alerts, selectedRoleFilter) {
         if (selectedRoleFilter == null) alerts else alerts.filter { it.role == selectedRoleFilter }
@@ -506,8 +526,8 @@ fun AiAlertsInsightsDialog(
             color = WaterSkySurface,
             shadowElevation = 10.dp,
             modifier = Modifier
-                .fillMaxWidth(0.93f)
-                .heightIn(min = 340.dp, max = 610.dp)
+                .fillMaxWidth(0.94f)
+                .heightIn(min = 380.dp, max = 650.dp)
                 .widthIn(max = 500.dp)
                 .testTag("ai_insights_panel_dialog")
         ) {
@@ -544,7 +564,7 @@ fun AiAlertsInsightsDialog(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "AI Business Partner",
+                                        text = if (lang == AiLanguage.ROMAN_URDU) "AI Plant Assistant" else "AI Plant Assistant",
                                         color = Color.White,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.ExtraBold,
@@ -628,58 +648,459 @@ fun AiAlertsInsightsDialog(
                             }
                         }
 
-                        // Compact Role Filter Pills
+                        // Compact 2-Tab Switcher: Assistant vs Alerts & Audit
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Color.White.copy(alpha = 0.13f))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            val allSelected = selectedRoleFilter == null
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (allSelected) WaterCyanBright else Color.White.copy(alpha = 0.14f),
-                                modifier = Modifier.clickable { selectedRoleFilter = null }
-                            ) {
-                                Text(
-                                    text = "All (${alerts.size})",
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (allSelected) WaterNavyDark else Color.White,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                )
+                            listOf(
+                                0 to (if (lang == AiLanguage.ROMAN_URDU) "Assistant & Summary" else "Assistant & Summary"),
+                                1 to (if (alerts.isNotEmpty()) "Alerts & Audit (${alerts.size})" else "Alerts & Audit")
+                            ).forEach { (idx, label) ->
+                                val selected = activeTab == idx
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = if (selected) WaterCyanBright else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { activeTab = idx }
+                                        .testTag(if (idx == 0) "ai_tab_assistant" else "ai_tab_alerts")
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 5.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (selected) WaterNavyDark else Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
-                            AiRole.entries.forEach { role ->
-                                val count = alerts.count { it.role == role }
-                                val isSel = selectedRoleFilter == role
+                        }
+
+                        // Compact Role Filter Pills (visible on Alerts tab)
+                        if (activeTab == 1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                val allSelected = selectedRoleFilter == null
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = if (isSel) WaterCyanBright else Color.White.copy(alpha = 0.14f),
-                                    modifier = Modifier
-                                        .clickable { selectedRoleFilter = role }
-                                        .testTag("ai_filter_${role.name.lowercase()}")
+                                    color = if (allSelected) WaterCyanBright else Color.White.copy(alpha = 0.14f),
+                                    modifier = Modifier.clickable { selectedRoleFilter = null }
                                 ) {
                                     Text(
-                                        text = "${role.labelEn} ($count)",
+                                        text = "All (${alerts.size})",
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isSel) WaterNavyDark else Color.White,
+                                        color = if (allSelected) WaterNavyDark else Color.White,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                     )
+                                }
+                                AiRole.entries.forEach { role ->
+                                    val count = alerts.count { it.role == role }
+                                    val isSel = selectedRoleFilter == role
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSel) WaterCyanBright else Color.White.copy(alpha = 0.14f),
+                                        modifier = Modifier
+                                            .clickable { selectedRoleFilter = role }
+                                            .testTag("ai_filter_${role.name.lowercase()}")
+                                    ) {
+                                        Text(
+                                            text = "${role.labelEn} ($count)",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSel) WaterNavyDark else Color.White,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // AUDIT ALERTS & ONLINE DEEP INSIGHTS
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(11.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                if (activeTab == 0) {
+                    // =========================================================================
+                    // TAB 1: PROACTIVE AI ASSISTANT + TODAY'S SUMMARY & SHARE + CHAT
+                    // =========================================================================
+                    val chatScrollState = rememberScrollState()
+                    LaunchedEffect(chatMessages.size, chatMessages.lastOrNull()?.text?.length) {
+                        chatScrollState.animateScrollTo(chatScrollState.maxValue)
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(chatScrollState)
+                            .padding(11.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // 1. Live Daily Plant Brief Card (Effortless daily delivery & expense oversight)
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (lang == AiLanguage.ROMAN_URDU) "Aaj ka Live Hisaab" else "Today's Live Overview",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = WaterNavyPrimary
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (auditCount == 0) SuccessGreenLight else AiAuditLightRedBg
+                                    ) {
+                                        Text(
+                                            text = if (auditCount == 0) {
+                                                if (lang == AiLanguage.ROMAN_URDU) "Sab Smooth Hai" else "All Clear"
+                                            } else {
+                                                "$auditCount Audit"
+                                            },
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (auditCount == 0) SuccessGreen else AiAuditDarkRedText,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    AiBriefMetricPill(
+                                        label = "Sale (${dailyBrief.todayDeliveriesCount})",
+                                        value = "Rs.${dailyBrief.todaySales.toInt()}",
+                                        accent = WaterNavyPrimary,
+                                        bg = WaterSkyLight,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AiBriefMetricPill(
+                                        label = "Expenses",
+                                        value = "Rs.${dailyBrief.todayExpenses.toInt()}",
+                                        accent = ErrorRed,
+                                        bg = ErrorRedLight.copy(alpha = 0.65f),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AiBriefMetricPill(
+                                        label = "Cash Hand",
+                                        value = "Rs.${dailyBrief.liveCashInHand.toInt()}",
+                                        accent = SuccessGreen,
+                                        bg = SuccessGreenLight.copy(alpha = 0.75f),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                // Primary 1-Tap Today's Summary & Direct Share Row
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            onSendChatMessage(
+                                                if (lang == AiLanguage.ROMAN_URDU) "Aaj ki summary do" else "Give me today's summary"
+                                            )
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = WaterNavyPrimary, contentColor = Color.White),
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .weight(1.2f)
+                                            .height(34.dp)
+                                            .testTag("ai_btn_today_summary")
+                                    ) {
+                                        Icon(Icons.Default.Summarize, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (lang == AiLanguage.ROMAN_URDU) "Aaj ki Summary" else "Today's Summary",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (todaySummaryText.isNotBlank()) {
+                                                onShareText(todaySummaryText)
+                                            }
+                                        },
+                                        enabled = todaySummaryText.isNotBlank(),
+                                        border = BorderStroke(1.dp, SuccessGreen),
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(34.dp)
+                                            .testTag("ai_btn_share_today_summary")
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = "Share Summary", tint = SuccessGreen, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (lang == AiLanguage.ROMAN_URDU) "Share Karein" else "Share",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SuccessGreen,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. Quick Assistant Prompt Chips
+                        val quickPrompts = remember(lang) {
+                            if (lang == AiLanguage.ROMAN_URDU) {
+                                listOf(
+                                    "Aaj ke kharchay batao",
+                                    "Udhaar kis se lena hai?",
+                                    "Stock check karo",
+                                    "Cash closing status"
+                                )
+                            } else {
+                                listOf(
+                                    "Today's expenses",
+                                    "Pending receivables",
+                                    "Check low stock",
+                                    "Cash status"
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            quickPrompts.forEach { prompt ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = Color.White,
+                                    border = BorderStroke(0.8.dp, BorderLight),
+                                    modifier = Modifier.clickable(enabled = !isChatStreaming) {
+                                        onSendChatMessage(prompt)
+                                    }
+                                ) {
+                                    Text(
+                                        text = prompt,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = WaterNavyPrimary,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                            if (chatMessages.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = ErrorRedLight.copy(alpha = 0.6f),
+                                    modifier = Modifier.clickable { onClearChat() }
+                                ) {
+                                    Text(
+                                        text = "Clear",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ErrorRed,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // 3. Chat History Feed (with direct Share icon on every AI assistant reply!)
+                        if (chatMessages.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White,
+                                border = BorderStroke(0.6.dp, BorderLight),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Assistant, contentDescription = null, tint = WaterAqua, modifier = Modifier.size(20.dp))
+                                    Text(
+                                        text = if (lang == AiLanguage.ROMAN_URDU) {
+                                            "Mujh se kuch bhi poochain — jaise 'Aaj ki summary do', 'Aaj ke kharchay', ya 'Udhaar list'. Har jawab 1-click mein share kar sakte hain."
+                                        } else {
+                                            "Ask me anything — e.g. 'Today's summary', 'Today's expenses', or 'Top udhaar'. Every summary can be shared in 1 tap."
+                                        },
+                                        fontSize = 10.sp,
+                                        color = TextSecondaryDark,
+                                        lineHeight = 14.sp
+                                    )
+                                }
+                            }
+                        } else {
+                            chatMessages.forEach { msg ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(
+                                            topStart = 12.dp,
+                                            topEnd = 12.dp,
+                                            bottomStart = if (msg.isUser) 12.dp else 4.dp,
+                                            bottomEnd = if (msg.isUser) 4.dp else 12.dp
+                                        ),
+                                        color = if (msg.isUser) WaterNavyPrimary else Color.White,
+                                        border = if (msg.isUser) null else BorderStroke(0.8.dp, BorderLight),
+                                        modifier = Modifier.widthIn(max = 360.dp)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (msg.isStreaming && msg.text.isBlank()) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(13.dp), color = WaterNavyPrimary)
+                                                    Text(
+                                                        text = if (lang == AiLanguage.ROMAN_URDU) "Jawab tayyar ho raha hai..." else "Thinking...",
+                                                        fontSize = 10.sp,
+                                                        color = TextSecondaryDark
+                                                    )
+                                                }
+                                            } else {
+                                                Text(
+                                                    text = msg.text,
+                                                    fontSize = 10.5.sp,
+                                                    color = if (msg.isUser) Color.White else TextPrimaryDark,
+                                                    lineHeight = 15.sp
+                                                )
+                                            }
+
+                                            // Direct Share button on every completed AI assistant reply!
+                                            if (!msg.isUser && !msg.isStreaming && msg.text.isNotBlank()) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.End
+                                                ) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = SuccessGreenLight,
+                                                        modifier = Modifier
+                                                            .clickable { onShareText(msg.text) }
+                                                            .testTag("ai_share_msg_${msg.id}")
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                        ) {
+                                                            Icon(Icons.Default.Share, contentDescription = "Share Reply", tint = SuccessGreen, modifier = Modifier.size(12.dp))
+                                                            Text(
+                                                                text = if (lang == AiLanguage.ROMAN_URDU) "Share" else "Share",
+                                                                fontSize = 8.5.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                color = SuccessGreen
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Compact Bottom Chat Input Bar
+                    Surface(
+                        color = Color.White,
+                        tonalElevation = 2.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = chatInput,
+                                onValueChange = { chatInput = it },
+                                placeholder = {
+                                    Text(
+                                        text = if (lang == AiLanguage.ROMAN_URDU) "Likhein: Aaj ki summary do..." else "Ask: Today's summary...",
+                                        fontSize = 10.5.sp,
+                                        color = TextMuted
+                                    )
+                                },
+                                singleLine = true,
+                                textStyle = LocalTextStyle.current.copy(fontSize = 11.sp),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ai_chat_input")
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (chatInput.isNotBlank() && !isChatStreaming) WaterNavyPrimary else Color(0xFFCBD5E1),
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clickable(enabled = chatInput.isNotBlank() && !isChatStreaming) {
+                                        val q = chatInput.trim()
+                                        chatInput = ""
+                                        onSendChatMessage(q)
+                                    }
+                                    .testTag("ai_chat_send_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // =========================================================================
+                    // TAB 2: AUDIT ALERTS & ONLINE DEEP INSIGHTS
+                    // =========================================================================
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(11.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         if (!settings.enabled) {
                             Card(
                                 shape = RoundedCornerShape(12.dp),
@@ -997,9 +1418,47 @@ fun AiAlertsInsightsDialog(
                                     }
                                 }
                             }
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AiBriefMetricPill(
+    label: String,
+    value: String,
+    accent: Color,
+    bg: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = bg,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Bold,
+                color = accent.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

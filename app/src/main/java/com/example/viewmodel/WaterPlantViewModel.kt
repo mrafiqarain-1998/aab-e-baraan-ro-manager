@@ -92,6 +92,7 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
     val aiSettings = repository.aiSettings
     val gestureSettings = repository.gestureSettings
     val transactionViews = repository.transactionViews
+    val customerOrders = repository.customerOrders
 
     private var voiceManagerInstance: com.example.util.VoiceConfirmationManager? = null
     private fun getVoiceManager(): com.example.util.VoiceConfirmationManager {
@@ -723,6 +724,66 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         _userFeedbackMessage.value = "Added $count bottles to plant inventory"
     }
 
+    // Customer Orders (Scheduled / Pending / Half Delivered)
+    fun nextCustomerOrderNumber(): String = repository.nextCustomerOrderNumber()
+
+    fun addCustomerOrder(
+        customerId: String,
+        deliveryDate: String,
+        items: List<CustomerOrderItem>,
+        deliveryInstruction: String,
+        explicitOrderNumber: String = "",
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val (ok, msg) = repository.addCustomerOrder(
+            customerId = customerId,
+            deliveryDate = deliveryDate,
+            items = items,
+            deliveryInstruction = deliveryInstruction,
+            explicitOrderNumber = explicitOrderNumber
+        )
+        _userFeedbackMessage.value = msg
+        onResult(ok, msg)
+    }
+
+    fun updateCustomerOrder(
+        orderId: String,
+        customerId: String,
+        deliveryDate: String,
+        items: List<CustomerOrderItem>,
+        deliveryInstruction: String,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val (ok, msg) = repository.updateCustomerOrder(
+            orderId = orderId,
+            customerId = customerId,
+            deliveryDate = deliveryDate,
+            items = items,
+            deliveryInstruction = deliveryInstruction
+        )
+        _userFeedbackMessage.value = msg
+        onResult(ok, msg)
+    }
+
+    fun rescheduleCustomerOrder(
+        orderId: String,
+        newDate: String,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val (ok, msg) = repository.rescheduleCustomerOrder(orderId, newDate)
+        _userFeedbackMessage.value = msg
+        onResult(ok, msg)
+    }
+
+    fun cancelCustomerOrder(
+        orderId: String,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val (ok, msg) = repository.cancelCustomerOrder(orderId)
+        _userFeedbackMessage.value = msg
+        onResult(ok, msg)
+    }
+
     // Deliveries
     fun recordDelivery(
         customerId: String,
@@ -733,7 +794,9 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         immediatePaymentAmount: Double = 0.0,
         paymentMethod: PaymentMethod = PaymentMethod.CASH,
         deliveryDate: String? = null,
-        discount: Double = 0.0
+        discount: Double = 0.0,
+        linkedOrderId: String = "",
+        linkedOrderNumber: String = ""
     ) {
         val (delNum, wasDuplicateBlocked) = repository.recordDeliveryGuarded(
             customerId = customerId,
@@ -744,14 +807,17 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             immediatePaymentAmount = immediatePaymentAmount,
             paymentMethod = paymentMethod,
             deliveryDate = deliveryDate,
-            discount = discount
+            discount = discount,
+            linkedOrderId = linkedOrderId,
+            linkedOrderNumber = linkedOrderNumber
         )
         if (wasDuplicateBlocked) {
             _userFeedbackMessage.value = "Duplicate delivery blocked — $delNum was already recorded just now."
             return
         }
         if (delNum.startsWith("DEL-")) {
-            _userFeedbackMessage.value = "Delivery $delNum recorded! Invoice generated."
+            val orderSuffix = if (linkedOrderNumber.isNotBlank()) " (Order $linkedOrderNumber)" else ""
+            _userFeedbackMessage.value = "Delivery $delNum$orderSuffix recorded! Invoice generated."
             val custName = repository.customers.value.firstOrNull { it.id == customerId }?.name.orEmpty()
             speakIfVoiceEnabled { speakDeliverySaved(custName) }
         } else {
@@ -817,7 +883,8 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         invoiceNumber: String = "",
         staffMemberId: String = "",
         staffMemberName: String = "",
-        salaryMonth: String = ""
+        salaryMonth: String = "",
+        expenseTargetMonth: String = ""
     ) {
         val (voucher, wasDuplicateBlocked) = repository.addExpenseGuarded(
             categoryId = categoryId,
@@ -833,7 +900,8 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             invoiceNumber = invoiceNumber,
             staffMemberId = staffMemberId,
             staffMemberName = staffMemberName,
-            salaryMonth = salaryMonth
+            salaryMonth = salaryMonth,
+            expenseTargetMonth = expenseTargetMonth
         )
         if (wasDuplicateBlocked) {
             _userFeedbackMessage.value = "Duplicate expense blocked — $voucher was already recorded just now."
@@ -1845,6 +1913,17 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         repository.fetchCloudBackupData(backupId, onResult)
     }
 
+    fun computeSparkStorageHealthReport(): com.example.util.SparkStorageHealthReport {
+        return repository.computeSparkStorageHealthReport()
+    }
+
+    fun optimizeCloudStorageSafely(onResult: (com.example.util.CloudOptimizationResult) -> Unit) {
+        repository.optimizeCloudStorageSafely { result ->
+            _userFeedbackMessage.value = result.message
+            onResult(result)
+        }
+    }
+
     fun exportBackupFile(backupId: String): java.io.File? {
         return repository.exportLocalBackupFile(backupId)
     }
@@ -2331,6 +2410,20 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         return repository.getMonthlyOperationalCostForMonth(month)
     }
 
+    fun getMonthlyOperationalCategorySummary(month: String): List<MonthlyOperationalCategoryRow> {
+        return repository.getMonthlyOperationalCategorySummary(month)
+    }
+
+    fun saveMonthlyCategoryBudgets(
+        month: String,
+        categoryBudgets: Map<String, Double>,
+        onResult: ((Boolean, String) -> Unit)? = null
+    ) {
+        val (success, message) = repository.saveMonthlyCategoryBudgets(month, categoryBudgets)
+        _userFeedbackMessage.value = message
+        onResult?.invoke(success, message)
+    }
+
     fun saveMonthlyOperationalCost(
         record: MonthlyOperationalCostRecord,
         onResult: ((Boolean, String) -> Unit)? = null
@@ -2430,16 +2523,15 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         val user = currentUser.value
         return user.isSuperAdmin ||
             user.role == UserRole.ADMIN ||
-            hasPermission(AppModule.REPORTS, PermissionAction.VIEW) ||
-            hasPermission(AppModule.DASHBOARD, PermissionAction.VIEW)
+            hasPermission(AppModule.AI_ASSISTANT, PermissionAction.VIEW)
     }
 
     private fun checkAndRecordAiQuota(language: AiLanguage): String? {
         if (!canUseAiAdvisor()) {
             return if (language == AiLanguage.ROMAN_URDU) {
-                "AI Advisor use karne ke liye Dashboard ya Reports permission zaroori hai."
+                "AI Assistant use karne ke liye Admin se AI Assistant permission zaroori hai."
             } else {
-                "Dashboard or Reports permission is required to use AI Advisor."
+                "AI Assistant permission is required to use AI Advisor."
             }
         }
         val nowMs = System.currentTimeMillis()
@@ -2480,6 +2572,20 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.VIEW) ||
             hasPermission(AppModule.FACTORY_MATERIALS, PermissionAction.VIEW)
 
+        val nowCal = Calendar.getInstance()
+        val currentTimeLabel = com.example.ai.OfflineAiRulesEngine.formatHourMinute12h(
+            nowCal.get(Calendar.HOUR_OF_DAY),
+            nowCal.get(Calendar.MINUTE)
+        )
+        val closingTimeLabel = com.example.ai.OfflineAiRulesEngine.formatHourMinute12h(
+            settings.dailyClosingReminderHour,
+            settings.dailyClosingReminderMinute
+        )
+        val isTodayClosed = repository.cashClosings.value.any { it.date == today }
+        val pendingOrders = repository.customerOrders.value.count {
+            it.status == CustomerOrderStatus.PENDING || it.status == CustomerOrderStatus.PARTIAL
+        }
+
         return com.example.ai.OnlineAiAdvisorService.buildCompactSnapshot(
             todayDateStr = today,
             customers = if (includeCustomers) repository.customers.value else emptyList(),
@@ -2495,6 +2601,78 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
             includeDeliveries = includeDeliveries,
             includePaymentsAndCash = includePaymentsAndCash,
             includeExpenses = includeExpenses,
+            includeInventory = includeInventory,
+            currentTimeLabel = currentTimeLabel,
+            closingReminderTimeLabel = closingTimeLabel,
+            isTodayClosingSubmitted = isTodayClosed,
+            pendingOrdersCount = pendingOrders
+        )
+    }
+
+    fun buildTodaySummaryForShare(
+        dateStr: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    ): String {
+        val settings = aiSettings.value
+        val isAdminUser = currentUser.value.isSuperAdmin || currentUser.value.role == UserRole.ADMIN
+        val includeDeliveries = isAdminUser || hasPermission(AppModule.DELIVERIES, PermissionAction.VIEW)
+        val includePaymentsAndCash = isAdminUser ||
+            hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.VIEW) ||
+            hasPermission(AppModule.REPORTS, PermissionAction.VIEW)
+        val includeExpenses = isAdminUser || hasPermission(AppModule.EXPENSES, PermissionAction.VIEW)
+        val pendingOrders = repository.customerOrders.value.count {
+            it.status == CustomerOrderStatus.PENDING || it.status == CustomerOrderStatus.PARTIAL
+        }
+        return com.example.ai.OfflineAiRulesEngine.buildDailySummaryText(
+            dateStr = dateStr,
+            language = settings.language,
+            settings = settings,
+            deliveries = if (includeDeliveries) repository.deliveries.value else emptyList(),
+            payments = if (includePaymentsAndCash) repository.payments.value else emptyList(),
+            expenses = if (includeExpenses) repository.expenses.value else emptyList(),
+            customers = if (includePaymentsAndCash) repository.customers.value else emptyList(),
+            cashClosings = if (includePaymentsAndCash) repository.cashClosings.value else emptyList(),
+            todayCashSummary = if (includePaymentsAndCash) repository.getDailyCashSummary(dateStr) else CashClosingSummary(),
+            pendingOrdersCount = pendingOrders,
+            alerts = allAiAlerts.value,
+            includeDeliveries = includeDeliveries,
+            includePaymentsAndCash = includePaymentsAndCash,
+            includeExpenses = includeExpenses
+        )
+    }
+
+    private fun buildOfflineAssistantAnswer(question: String, today: String, settings: AiSettings): String {
+        val isAdminUser = currentUser.value.isSuperAdmin || currentUser.value.role == UserRole.ADMIN
+        val includeCustomers = isAdminUser || hasPermission(AppModule.CUSTOMERS, PermissionAction.VIEW)
+        val includeDeliveries = isAdminUser || hasPermission(AppModule.DELIVERIES, PermissionAction.VIEW)
+        val includePaymentsAndCash = isAdminUser ||
+            hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.VIEW) ||
+            hasPermission(AppModule.REPORTS, PermissionAction.VIEW)
+        val includeExpenses = isAdminUser || hasPermission(AppModule.EXPENSES, PermissionAction.VIEW)
+        val includeInventory = isAdminUser ||
+            hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.VIEW) ||
+            hasPermission(AppModule.FACTORY_MATERIALS, PermissionAction.VIEW)
+        val pendingOrders = repository.customerOrders.value.count {
+            it.status == CustomerOrderStatus.PENDING || it.status == CustomerOrderStatus.PARTIAL
+        }
+        return com.example.ai.OfflineAiRulesEngine.answerOfflineAssistantQuery(
+            question = question,
+            dateStr = today,
+            language = settings.language,
+            settings = settings,
+            deliveries = if (includeDeliveries) repository.deliveries.value else emptyList(),
+            payments = if (includePaymentsAndCash) repository.payments.value else emptyList(),
+            expenses = if (includeExpenses) repository.expenses.value else emptyList(),
+            customers = if (includeCustomers) repository.customers.value else emptyList(),
+            inventory = if (includeInventory) repository.inventory.value else emptyList(),
+            factoryMaterials = if (includeInventory) repository.factoryMaterials.value else emptyList(),
+            cashClosings = if (includePaymentsAndCash) repository.cashClosings.value else emptyList(),
+            todayCashSummary = if (includePaymentsAndCash) repository.getDailyCashSummary(today) else CashClosingSummary(),
+            pendingOrdersCount = pendingOrders,
+            alerts = allAiAlerts.value,
+            includeCustomers = includeCustomers,
+            includeDeliveries = includeDeliveries,
+            includePaymentsAndCash = includePaymentsAndCash,
+            includeExpenses = includeExpenses,
             includeInventory = includeInventory
         )
     }
@@ -2503,11 +2681,15 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         val trimmed = com.example.ai.OnlineAiAdvisorService.sanitizePromptInput(question)
         if (trimmed.isBlank() || _isAiChatStreaming.value) return
         val settings = aiSettings.value
-        val quotaError = checkAndRecordAiQuota(settings.language)
-        if (quotaError != null) {
-            _userFeedbackMessage.value = quotaError
+        if (!canUseAiAdvisor()) {
+            _userFeedbackMessage.value = if (settings.language == AiLanguage.ROMAN_URDU) {
+                "AI Assistant use karne ke liye Admin se permission zaroori hai."
+            } else {
+                "AI Assistant permission is required."
+            }
             return
         }
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val userMsg = AiChatMessage(
             id = "u_${System.currentTimeMillis()}",
             isUser = true,
@@ -2515,6 +2697,38 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
         )
         val assistantId = "a_${System.currentTimeMillis() + 1}"
         val priorHistory = _aiChatMessages.value
+
+        // Fast, 100% mathematically exact Today's Summary (works both online & offline, ready for 1-tap Share)
+        if (com.example.ai.OfflineAiRulesEngine.isDailySummaryQuery(trimmed)) {
+            val summaryText = buildTodaySummaryForShare(today)
+            _aiChatMessages.value = priorHistory + userMsg + AiChatMessage(
+                id = assistantId,
+                isUser = false,
+                text = summaryText,
+                isStreaming = false,
+                isError = false
+            )
+            return
+        }
+
+        // Offline Mode: answer immediately with live local Plant Assistant instead of failing
+        if (!settings.enabled || settings.mode != AiMode.HYBRID_ONLINE) {
+            val offlineReply = buildOfflineAssistantAnswer(trimmed, today, settings)
+            _aiChatMessages.value = priorHistory + userMsg + AiChatMessage(
+                id = assistantId,
+                isUser = false,
+                text = offlineReply,
+                isStreaming = false,
+                isError = false
+            )
+            return
+        }
+
+        val quotaError = checkAndRecordAiQuota(settings.language)
+        if (quotaError != null) {
+            _userFeedbackMessage.value = quotaError
+            return
+        }
         _aiChatMessages.value = priorHistory + userMsg + AiChatMessage(
             id = assistantId,
             isUser = false,
@@ -2525,7 +2739,6 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
 
         viewModelScope.launch {
             try {
-                val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
                 val snapshot = buildAuthorizedAiSnapshot(today, settings)
                 val result = onlineAiAdvisor.streamChatReply(
                     settings = settings,
@@ -2544,14 +2757,11 @@ class WaterPlantViewModel(application: Application) : AndroidViewModel(applicati
                             if (msg.id == assistantId) msg.copy(text = finalText, isStreaming = false, isError = false) else msg
                         }
                     },
-                    onFailure = { err ->
-                        val fallbackText = err.localizedMessage ?: if (settings.language == AiLanguage.ROMAN_URDU) {
-                            "AI se rabta nahi ho saka. Internet ya Hybrid Mode check karein."
-                        } else {
-                            "Could not reach Gemini AI. Check connection or Hybrid Mode."
-                        }
+                    onFailure = {
+                        // Graceful live offline assistant fallback so owner always gets real plant numbers
+                        val localFallback = buildOfflineAssistantAnswer(trimmed, today, settings)
                         _aiChatMessages.value = _aiChatMessages.value.map { msg ->
-                            if (msg.id == assistantId) msg.copy(text = fallbackText, isStreaming = false, isError = true) else msg
+                            if (msg.id == assistantId) msg.copy(text = localFallback, isStreaming = false, isError = false) else msg
                         }
                     }
                 )

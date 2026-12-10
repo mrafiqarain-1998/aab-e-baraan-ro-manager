@@ -41,8 +41,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.example.model.*
+import com.example.ui.components.CloudFreeTierHealthCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.theme.*
+import com.example.util.CloudOptimizationResult
 import com.example.viewmodel.WaterPlantViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,10 +76,16 @@ fun BackupRestoreScreen(viewModel: WaterPlantViewModel) {
     var showSafeRestoreConfirmDialog by remember { mutableStateOf(false) }
     var isRestoringInProgress by remember { mutableStateOf(false) }
 
-    // Cloud backups list state
+    // Cloud backups & Spark Free-Tier Guard state
     var cloudBackupsList by remember { mutableStateOf<List<BackupMetadata>>(emptyList()) }
     var isLoadingCloudBackups by remember { mutableStateOf(false) }
     var isExportingCompleteExcel by remember { mutableStateOf(false) }
+    var isOptimizingCloud by remember { mutableStateOf(false) }
+    var lastOptimizationResult by remember { mutableStateOf<CloudOptimizationResult?>(null) }
+    var healthRefreshTick by remember { mutableIntStateOf(0) }
+    val sparkHealthReport = remember(backupHistory, lastBackupTime, healthRefreshTick) {
+        viewModel.computeSparkStorageHealthReport()
+    }
 
     // Excel Date Filter state: 0 = All Time, 1 = Today, 2 = This Month, 3 = Custom Range
     val todayDateStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
@@ -464,6 +472,26 @@ fun BackupRestoreScreen(viewModel: WaterPlantViewModel) {
                     }
                 }
             }
+        }
+
+        // 1b. Firebase Spark Free-Tier Guard & One-Tap Safe Cloud Optimizer
+        item {
+            CloudFreeTierHealthCard(
+                report = sparkHealthReport,
+                isAdmin = currentUser.role == UserRole.ADMIN,
+                isCloudConnected = isCloudConnected,
+                isOptimizing = isOptimizingCloud,
+                lastOptimizationResult = lastOptimizationResult,
+                onOptimizeNow = {
+                    isOptimizingCloud = true
+                    viewModel.optimizeCloudStorageSafely { res ->
+                        isOptimizingCloud = false
+                        lastOptimizationResult = res
+                        healthRefreshTick++
+                        showSafeToast(res.message)
+                    }
+                }
+            )
         }
 
         // 2. Navigation Tabs (Backup & Export | Safe Restore | History)

@@ -273,6 +273,7 @@ data class MonthlyOperationalCostRecord(
     val vehicleMonthlyRent: OperationalCostLine = OperationalCostLine(),
     val electricityBill: OperationalCostLine = OperationalCostLine(),
     val otherFixedCosts: OperationalCostLine = OperationalCostLine(),
+    val categoryBudgets: Map<String, Double> = emptyMap(),
     val updatedBy: String = "Admin",
     val timestamp: Long = System.currentTimeMillis()
 ) {
@@ -301,6 +302,25 @@ data class MonthlyOperationalCostRecord(
             otherFixedCosts.effectiveAmount
 }
 
+/**
+ * Live category-wise row for Monthly Operational Cost in Costing Tab.
+ * Staff Salary is pulled automatically from the Staff module; all other OPEX categories
+ * pull Actual expenses live from the Expenses tab and fall back to Budget when Actual == 0.
+ */
+data class MonthlyOperationalCategoryRow(
+    val categoryId: String,
+    val label: String,
+    val budgetAmount: Double = 0.0,
+    val actualAmount: Double = 0.0,
+    val effectiveAmount: Double = 0.0,
+    val isUsingActual: Boolean = false,
+    val isStaffAuto: Boolean = false,
+    val isFuelCategory: Boolean = false,
+    val isLegacyOnly: Boolean = false,
+    val expenseCount: Int = 0,
+    val activeStaffCount: Int = 0
+)
+
 data class OperationalCostBreakdownItem(
     val label: String,
     val urduLabel: String,
@@ -308,7 +328,8 @@ data class OperationalCostBreakdownItem(
     val actualAmount: Double,
     val effectiveMonthlyAmount: Double,
     val isUsingActual: Boolean,
-    val allocatedPeriodAmount: Double
+    val allocatedPeriodAmount: Double,
+    val categoryId: String = ""
 )
 
 /**

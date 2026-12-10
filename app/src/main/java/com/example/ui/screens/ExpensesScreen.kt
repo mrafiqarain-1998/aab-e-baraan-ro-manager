@@ -997,10 +997,10 @@ fun ExpensesScreen(
     if (selectedExpenseForDetail != null) {
         val currentExp = expenses.find { it.id == selectedExpenseForDetail!!.id } ?: selectedExpenseForDetail!!
         val isAdminUser = currentUser.role == UserRole.ADMIN || currentUser.isSuperAdmin
-        LaunchedEffect(currentExp.id, currentUser.id, currentUser.uid) {
+        LaunchedEffect(currentExp.id, currentExp.lastEditedAt, currentUser.id, currentUser.uid) {
             viewModel.recordTransactionViewed("expense", currentExp.id)
         }
-        val mergedExpenseViewers = remember(currentExp.id, currentExp.viewedBy, transactionViews) {
+        val mergedExpenseViewers = remember(currentExp.id, currentExp.viewedBy, currentExp.lastEditedAt, transactionViews) {
             viewModel.getMergedViewersForTransaction("expense", currentExp.id, currentExp.viewedBy, transactionViews)
         }
         ExpenseDetailDialog(
@@ -1523,6 +1523,25 @@ fun ExpenseItemCard(
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+
+                    val targetMonth = expense.expenseTargetMonth.trim().take(7)
+                        .ifBlank { expense.salaryMonth.trim().take(7) }
+                    if (targetMonth.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = Color(0xFFE0E7FF)
+                        ) {
+                            Text(
+                                text = "Month: $targetMonth",
+                                color = Color(0xFF3730A3),
+                                fontSize = 7.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                             )
                         }

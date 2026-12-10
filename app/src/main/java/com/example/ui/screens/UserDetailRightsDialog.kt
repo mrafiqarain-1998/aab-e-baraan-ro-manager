@@ -44,6 +44,7 @@ fun UserDetailRightsDialog(
     currentUser: UserProfile,
     plantBranches: List<PlantBranch>,
     activePlantId: String,
+    canEditRights: Boolean = true,
     onDismiss: () -> Unit,
     onSaveAccount: (UserAccount) -> Unit
 ) {
@@ -51,6 +52,7 @@ fun UserDetailRightsDialog(
         account.id == "user_admin_01" ||
         account.username.equals("admin", ignoreCase = true)
     val isSelf = account.id == currentUser.id && !currentUser.isSuperAdmin
+    val isReadOnly = isProtectedAdmin || isSelf || !canEditRights
 
     var selectedRole by remember(account.id) { mutableStateOf(account.role) }
     val initialPerms = remember(account.id, account.permissions, account.role, isProtectedAdmin) {
@@ -90,7 +92,7 @@ fun UserDetailRightsDialog(
         else -> Color(0xFF5B21B6)
     }
 
-    val hasChanges = !isProtectedAdmin && !isSelf && (
+    val hasChanges = !isReadOnly && (
         selectedRole != account.role ||
             customPerms != initialPerms ||
             otherUserDataActions != initialOtherDataActions ||
@@ -248,11 +250,11 @@ fun UserDetailRightsDialog(
                             }
                         }
 
-                        // Unified Role Preset + See Other Users' Data + Date Range Access Card
+                        // Role Preset + Data Visibility Switch Card
                         RoleAndDataAccessCard(
                             selectedRole = selectedRole,
                             canAssignAdmin = currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN,
-                            enabled = !isSelf,
+                            enabled = !isReadOnly,
                             onRoleSelected = { role ->
                                 selectedRole = role
                                 customPerms = PermissionDefaults.defaultPermissionsForRole(role)
@@ -262,8 +264,6 @@ fun UserDetailRightsDialog(
                                     UserRole.VIEW_ONLY -> setOf(PermissionAction.VIEW.name)
                                 }
                             },
-                            otherUserDataActions = otherUserDataActions,
-                            onOtherUserDataActionsChanged = { otherUserDataActions = it },
                             restrictToTodayOnly = restrictToTodayOnly,
                             onRestrictTodayOnlyChanged = { restrictToTodayOnly = it },
                             plantBranches = plantBranches,
@@ -277,11 +277,14 @@ fun UserDetailRightsDialog(
                             }
                         )
 
-                        // Unified Module Rights Matrix (Single source of truth — zero duplicates)
+                        // Unified Module Rights Matrix (includes See Other Users' Data in identical matrix style)
                         UnifiedModuleRightsMatrixCard(
                             permissions = customPerms,
-                            enabled = !isSelf,
-                            onPermissionsChanged = { customPerms = it }
+                            enabled = !isReadOnly,
+                            onPermissionsChanged = { customPerms = it },
+                            otherUserDataActions = otherUserDataActions,
+                            onOtherUserDataActionsChanged = { otherUserDataActions = it },
+                            isAdminRole = selectedRole == UserRole.ADMIN
                         )
                     }
                 }
@@ -299,7 +302,7 @@ fun UserDetailRightsDialog(
                         TextButton(onClick = onDismiss) {
                             Text("Close", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TextSecondaryDark)
                         }
-                        if (!isProtectedAdmin && !isSelf) {
+                        if (!isReadOnly) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Button(
                                 enabled = hasChanges,
@@ -356,9 +359,8 @@ fun UserDetailRightsDialog(
 }
 
 /**
- * Unified Role Preset + See Other Users' Data (View / Edit / Delete / Manage / Approve) + Date Range Card.
- * Designed in the exact same crisp pill-matrix visual style as [UnifiedModuleRightsMatrixCard],
- * with ZERO duplicate switches (Customer Rates, Bottle Stock, Materials, New Items live once in the Module Matrix).
+ * Compact Role Preset + Data Visibility Switch (All Data ⇄ Today Only) Card.
+ * See Other Users' Data lives directly inside [UnifiedModuleRightsMatrixCard] in the exact same matrix style.
  */
 @Composable
 internal fun RoleAndDataAccessCard(
@@ -366,8 +368,6 @@ internal fun RoleAndDataAccessCard(
     canAssignAdmin: Boolean = true,
     enabled: Boolean = true,
     onRoleSelected: (UserRole) -> Unit,
-    otherUserDataActions: Set<String>,
-    onOtherUserDataActionsChanged: (Set<String>) -> Unit,
     restrictToTodayOnly: Boolean,
     onRestrictTodayOnlyChanged: (Boolean) -> Unit,
     plantBranches: List<PlantBranch> = emptyList(),
@@ -375,13 +375,7 @@ internal fun RoleAndDataAccessCard(
     onToggleBranch: (String) -> Unit = {}
 ) {
     val isAdminRole = selectedRole == UserRole.ADMIN
-    val effectiveOtherActions = if (isAdminRole) {
-        PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet()
-    } else {
-        otherUserDataActions
-    }
-    val otherNone = effectiveOtherActions.isEmpty()
-    val otherAll = effectiveOtherActions.size == PermissionDefaults.OTHER_USER_DATA_ACTIONS.size
+    val todayOnlyEffective = restrictToTodayOnly && !isAdminRole
 
     Card(
         shape = RoundedCornerShape(12.dp),
@@ -403,29 +397,32 @@ internal fun RoleAndDataAccessCard(
             ) {
                 Column {
                     Text(
-                        text = "Role & Data Access",
+                        text = "Role & Data Visibility",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = WaterNavyPrimary
                     )
                     Text(
-                        text = "عہدہ اور دوسرے یوزرز کے ڈیٹا کے اختیارات",
+                        text = "عہدہ اور تاریخ کی حد منتخب کریں",
                         fontSize = 8.5.sp,
                         color = TextSecondaryDark
                     )
                 }
-                Surface(shape = RoundedCornerShape(6.dp), color = WaterSkyLight) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (todayOnlyEffective) WarningOrangeLight else WaterSkyLight
+                ) {
                     Text(
-                        text = "Tap pills",
+                        text = if (todayOnlyEffective) "Today Only" else "All Data",
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Bold,
-                        color = WaterNavyPrimary,
+                        color = if (todayOnlyEffective) WarningOrange else WaterNavyPrimary,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                     )
                 }
             }
 
-            // Sub-box 1: Role Preset (same framed surface style as Module rows)
+            // Sub-box 1: Role Preset
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = Color(0xFFF8FAFC),
@@ -505,181 +502,81 @@ internal fun RoleAndDataAccessCard(
                 }
             }
 
-            // Sub-box 2: See Other Users' Data (Exact same pill-matrix style: All/None + View, Edit, Delete, Manage, Approve)
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = if (otherNone) Color(0xFFFAFAFA) else Color(0xFFF8FAFC),
-                border = BorderStroke(
-                    0.8.dp,
-                    if (otherNone) WarningOrange.copy(alpha = 0.45f) else WaterAqua.copy(alpha = 0.45f)
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("other_user_data_matrix_box")
-            ) {
-                Column(
-                    modifier = Modifier.padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Text(
-                                    text = "See Other Users' Data",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (otherNone) WarningOrange else WaterNavyDark,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = if (otherNone) WarningOrangeLight else SuccessGreenLight
-                                ) {
-                                    Text(
-                                        text = if (otherNone) "Own Only" else "${effectiveOtherActions.size}/5",
-                                        fontSize = 7.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = if (otherNone) WarningOrange else SuccessGreen,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = if (otherNone) "صرف اپنا ڈیٹا نظر آئے گا (دوسرے یوزرز کا ڈیٹا بند)" else "دوسرے یوزرز کا ڈیٹا دیکھنے اور اس پر عمل کرنے کے اختیارات",
-                                fontSize = 8.sp,
-                                color = TextSecondaryDark,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (!isAdminRole) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                MatrixQuickPill(
-                                    label = "All",
-                                    selected = otherAll,
-                                    activeColor = SuccessGreen,
-                                    enabled = enabled,
-                                    onClick = {
-                                        onOtherUserDataActionsChanged(PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet())
-                                    }
-                                )
-                                MatrixQuickPill(
-                                    label = "None",
-                                    selected = otherNone,
-                                    activeColor = ErrorRed,
-                                    enabled = enabled,
-                                    onClick = { onOtherUserDataActionsChanged(emptySet()) }
-                                )
-                            }
-                        }
-                    }
-
-                    // 5 evenly proportioned action pills: View | Edit | Delete | Manage | Approve
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val actionWeights = mapOf(
-                            PermissionAction.VIEW to 0.88f,
-                            PermissionAction.EDIT to 0.84f,
-                            PermissionAction.DELETE to 1.04f,
-                            PermissionAction.MANAGE to 1.12f,
-                            PermissionAction.APPROVE to 1.18f
-                        )
-                        PermissionDefaults.OTHER_USER_DATA_ACTIONS.forEach { action ->
-                            val checked = action.name in effectiveOtherActions
-                            val chipColor = actionPillColor(action)
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = if (checked) chipColor else Color.White,
-                                border = if (checked) null else BorderStroke(0.8.dp, BorderLight),
-                                modifier = Modifier
-                                    .weight(actionWeights[action] ?: 1f)
-                                    .height(27.dp)
-                                    .clickable(enabled = enabled && !isAdminRole) {
-                                        val next = when {
-                                            checked && action == PermissionAction.VIEW -> emptySet()
-                                            checked -> effectiveOtherActions - action.name
-                                            else -> effectiveOtherActions + action.name + PermissionAction.VIEW.name
-                                        }
-                                        onOtherUserDataActionsChanged(next)
-                                    }
-                                    .testTag("other_data_pill_${action.name.lowercase()}")
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 2.dp)
-                                ) {
-                                    Text(
-                                        text = action.label,
-                                        fontSize = 8.5.sp,
-                                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (checked) Color.White else TextSecondaryDark,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Sub-box 3: Date Range Access (Same unified pill row style)
+            // Sub-box 2: Compact Data Visibility Switch (All Data ⇄ Today Only)
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = Color(0xFFF8FAFC),
                 border = BorderStroke(
                     0.8.dp,
-                    if (restrictToTodayOnly && !isAdminRole) WarningOrange.copy(alpha = 0.45f) else BorderLight
+                    if (todayOnlyEffective) WarningOrange.copy(alpha = 0.5f) else BorderLight
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
-                            text = "Date Visibility",
+                            text = "Data Visibility",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = WaterNavyDark
                         )
                         Text(
-                            text = if (restrictToTodayOnly && !isAdminRole) "صرف آج کا ریکارڈ نظر آئے گا" else "تمام تاریخوں کا ریکارڈ نظر آئے گا",
+                            text = if (todayOnlyEffective) "صرف آج کا ڈیٹا نظر آئے گا" else "تمام تاریخوں کا ڈیٹا نظر آئے گا",
                             fontSize = 8.sp,
                             color = TextSecondaryDark,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val todayOnlyEffective = restrictToTodayOnly && !isAdminRole
-                        MatrixQuickPill(
-                            label = "All Dates",
-                            selected = !todayOnlyEffective,
-                            activeColor = WaterNavyPrimary,
-                            enabled = enabled && !isAdminRole,
-                            onClick = { onRestrictTodayOnlyChanged(false) }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "All Data",
+                            fontSize = 8.5.sp,
+                            fontWeight = if (!todayOnlyEffective) FontWeight.ExtraBold else FontWeight.Medium,
+                            color = if (!todayOnlyEffective) WaterNavyPrimary else TextMuted,
+                            maxLines = 1
                         )
-                        MatrixQuickPill(
-                            label = "Today Only",
-                            selected = todayOnlyEffective,
-                            activeColor = WarningOrange,
-                            enabled = enabled && !isAdminRole,
-                            onClick = { onRestrictTodayOnlyChanged(true) }
+                        Box(
+                            modifier = Modifier
+                                .width(38.dp)
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(
+                                    when {
+                                        !enabled || isAdminRole -> BorderLight
+                                        todayOnlyEffective -> WarningOrange
+                                        else -> WaterNavyPrimary
+                                    }
+                                )
+                                .clickable(enabled = enabled && !isAdminRole) {
+                                    onRestrictTodayOnlyChanged(!todayOnlyEffective)
+                                }
+                                .padding(2.dp)
+                                .testTag("date_visibility_switch"),
+                            contentAlignment = if (todayOnlyEffective) Alignment.CenterEnd else Alignment.CenterStart
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                            )
+                        }
+                        Text(
+                            text = "Today Only",
+                            fontSize = 8.5.sp,
+                            fontWeight = if (todayOnlyEffective) FontWeight.ExtraBold else FontWeight.Medium,
+                            color = if (todayOnlyEffective) WarningOrange else TextMuted,
+                            maxLines = 1
                         )
                     }
                 }
@@ -740,16 +637,26 @@ internal fun RoleAndDataAccessCard(
 
 /**
  * Clean, smart-sized Module Rights Matrix card.
- * All 6 action pills (View, Add, Edit, Delete, Manage, Approve) fit cleanly on one balanced row
- * with zero clipping or awkward horizontal scrolling.
+ * Includes "See Other Users' Data" as the first matrix row in the exact same pill-matrix style,
+ * followed by all AppModule rows so every single right is controlled in one unified place.
  */
 @Composable
 internal fun UnifiedModuleRightsMatrixCard(
     permissions: Map<String, List<String>>,
     enabled: Boolean = true,
-    onPermissionsChanged: (Map<String, List<String>>) -> Unit
+    onPermissionsChanged: (Map<String, List<String>>) -> Unit,
+    otherUserDataActions: Set<String> = PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet(),
+    onOtherUserDataActionsChanged: ((Set<String>) -> Unit)? = null,
+    isAdminRole: Boolean = false
 ) {
     val enabledCount = AppModule.entries.count { permissions[it.name].orEmpty().isNotEmpty() }
+    val effectiveOtherActions = if (isAdminRole) {
+        PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet()
+    } else {
+        otherUserDataActions
+    }
+    val otherNone = effectiveOtherActions.isEmpty()
+    val otherAll = effectiveOtherActions.size == PermissionDefaults.OTHER_USER_DATA_ACTIONS.size
 
     Card(
         shape = RoundedCornerShape(12.dp),
@@ -786,17 +693,23 @@ internal fun UnifiedModuleRightsMatrixCard(
                         label = "All",
                         selected = enabledCount == AppModule.entries.size && AppModule.entries.all {
                             permissions[it.name].orEmpty().size == PermissionAction.entries.size
-                        },
+                        } && (onOtherUserDataActionsChanged == null || otherAll),
                         activeColor = SuccessGreen,
-                        enabled = enabled,
-                        onClick = { onPermissionsChanged(PermissionDefaults.fullAdminPermissions()) }
+                        enabled = enabled && !isAdminRole,
+                        onClick = {
+                            onPermissionsChanged(PermissionDefaults.fullAdminPermissions())
+                            onOtherUserDataActionsChanged?.invoke(PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet())
+                        }
                     )
                     MatrixQuickPill(
                         label = "None",
-                        selected = enabledCount == 0,
+                        selected = enabledCount == 0 && (onOtherUserDataActionsChanged == null || otherNone),
                         activeColor = ErrorRed,
-                        enabled = enabled,
-                        onClick = { onPermissionsChanged(AppModule.entries.associate { it.name to emptyList() }) }
+                        enabled = enabled && !isAdminRole,
+                        onClick = {
+                            onPermissionsChanged(AppModule.entries.associate { it.name to emptyList() })
+                            onOtherUserDataActionsChanged?.invoke(emptySet())
+                        }
                     )
                 }
             }
@@ -810,6 +723,120 @@ internal fun UnifiedModuleRightsMatrixCard(
                     PermissionAction.MANAGE to 1.15f,
                     PermissionAction.APPROVE to 1.22f
                 )
+            }
+
+            // Row 0: See Other Users' Data — styled identically inside Module Rights Matrix
+            if (onOtherUserDataActionsChanged != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (otherNone) Color(0xFFFAFAFA) else Color(0xFFF8FAFC),
+                    border = BorderStroke(
+                        0.8.dp,
+                        if (otherNone) WarningOrange.copy(alpha = 0.45f) else WaterAqua.copy(alpha = 0.4f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("other_user_data_matrix_box")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.weight(1f).padding(end = 6.dp)
+                            ) {
+                                Text(
+                                    text = "See Other Users' Data",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (otherNone) WarningOrange else WaterNavyDark,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = if (otherNone) WarningOrangeLight else SuccessGreenLight
+                                ) {
+                                    Text(
+                                        text = if (otherNone) "Own Only" else "${effectiveOtherActions.size}/5",
+                                        fontSize = 7.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (otherNone) WarningOrange else SuccessGreen,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            if (!isAdminRole) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    MatrixQuickPill(
+                                        label = "All",
+                                        selected = otherAll,
+                                        activeColor = SuccessGreen,
+                                        enabled = enabled,
+                                        onClick = {
+                                            onOtherUserDataActionsChanged(PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet())
+                                        }
+                                    )
+                                    MatrixQuickPill(
+                                        label = "None",
+                                        selected = otherNone,
+                                        activeColor = ErrorRed,
+                                        enabled = enabled,
+                                        onClick = { onOtherUserDataActionsChanged(emptySet()) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            PermissionDefaults.OTHER_USER_DATA_ACTIONS.forEach { action ->
+                                val checked = action.name in effectiveOtherActions
+                                val chipColor = actionPillColor(action)
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (checked) chipColor else Color.White,
+                                    border = if (checked) null else BorderStroke(0.75.dp, BorderLight),
+                                    modifier = Modifier
+                                        .weight(actionWeights[action] ?: 1f)
+                                        .height(25.dp)
+                                        .clickable(enabled = enabled && !isAdminRole) {
+                                            val next = when {
+                                                checked && action == PermissionAction.VIEW -> emptySet()
+                                                checked -> effectiveOtherActions - action.name
+                                                else -> effectiveOtherActions + action.name + PermissionAction.VIEW.name
+                                            }
+                                            onOtherUserDataActionsChanged(next)
+                                        }
+                                        .testTag("other_data_pill_${action.name.lowercase()}")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = action.label,
+                                            fontSize = 8.sp,
+                                            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (checked) Color.White else TextSecondaryDark,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             AppModule.entries.forEach { module ->

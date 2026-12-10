@@ -35,10 +35,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.horizontalScroll
 import com.example.model.*
 import com.example.ui.components.AiAlertDetailDialog
 import com.example.ui.components.BlinkingOrangeDot
 import com.example.ui.components.CompactFormTextField
+import com.example.ui.components.CustomerBottleHoldFilter
+import com.example.ui.components.CustomerDueFilter
+import com.example.ui.components.CustomerFilterDialog
 import com.example.ui.components.EditedItemBadge
 import com.example.ui.components.InlineAiRowIndicators
 import com.example.ui.components.NewItemBadge
@@ -74,11 +78,15 @@ fun CustomerListScreen(
         }
     }
     val customers by viewModel.customers.collectAsState()
+    val customerAllocations by viewModel.customerAllocations.collectAsState()
+    val bottleSizes by viewModel.bottleSizes.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
     val seenRecordKeys by viewModel.seenRecordKeys.collectAsState()
     val aiSettings by viewModel.aiSettings.collectAsState()
     val allAiAlerts by viewModel.allAiAlerts.collectAsState()
     val canAddCustomer = viewModel.hasPermission(AppModule.CUSTOMERS, PermissionAction.ADD)
+    val canEditCustomer = viewModel.hasPermission(AppModule.CUSTOMERS, PermissionAction.EDIT)
+    val canDeleteCustomer = viewModel.hasPermission(AppModule.CUSTOMERS, PermissionAction.DELETE)
     val canAddDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)
     val isViewOnly = !canAddDelivery
 
@@ -86,16 +94,47 @@ fun CustomerListScreen(
     var isSearchOpen by remember { mutableStateOf(false) }
 
     var selectedTypeFilter by remember { mutableStateOf<CustomerType?>(null) }
-    var showOnlyDebt by remember { mutableStateOf(false) }
     var statusFilter by remember { mutableStateOf<Boolean?>(null) }
+
+    // Multi-Criteria Filter State (Area-wise, Due/Clear, Bottles Held)
+    var selectedAreas by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedDueFilter by remember { mutableStateOf(CustomerDueFilter.ALL) }
+    var selectedHoldFilter by remember { mutableStateOf(CustomerBottleHoldFilter.ALL) }
+    var selectedHeldSizeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showCustomerFilterDialog by remember { mutableStateOf(false) }
 
     var showAddDialog by remember { mutableStateOf(false) }
     var customerToEdit by remember { mutableStateOf<Customer?>(null) }
+    var customerToDelete by remember { mutableStateOf<Customer?>(null) }
+    var customerToToggleActive by remember { mutableStateOf<Customer?>(null) }
     var customerForBottleRate by remember { mutableStateOf<Customer?>(null) }
     var customerForSecurityDeposit by remember { mutableStateOf<Customer?>(null) }
     var activeAiAlert by remember { mutableStateOf<AiAlertItem?>(null) }
 
-    val filteredCustomers = remember(customers, searchQuery, selectedTypeFilter, showOnlyDebt, statusFilter) {
+    val allocationsByCustomer = remember(customerAllocations) {
+        customerAllocations.groupBy { it.customerId }
+    }
+    val bottleSizeLabelById = remember(bottleSizes) {
+        bottleSizes.associate { it.id to shortBottleLabel(it) }
+    }
+
+    val activeExtraFilterCount = selectedAreas.size +
+        (if (selectedDueFilter != CustomerDueFilter.ALL) 1 else 0) +
+        (if (selectedHoldFilter != CustomerBottleHoldFilter.ALL) 1 else 0) +
+        selectedHeldSizeIds.size
+    val hasExtraFilter = activeExtraFilterCount > 0
+
+    val filteredCustomers = remember(
+        customers,
+        allocationsByCustomer,
+        searchQuery,
+        selectedTypeFilter,
+        statusFilter,
+        selectedAreas,
+        selectedDueFilter,
+        selectedHoldFilter,
+        selectedHeldSizeIds
+    ) {
         val q = searchQuery.trim().lowercase()
         val list = customers.filter { cust ->
             val matchesSearch = q.isEmpty() ||
@@ -107,10 +146,33 @@ fun CustomerListScreen(
                     cust.address.lowercase().contains(q)
 
             val matchesType = selectedTypeFilter == null || cust.type == selectedTypeFilter
-            val matchesDebt = !showOnlyDebt || viewModel.getCustomerTotalDue(cust) > 0
             val matchesStatus = statusFilter == null || cust.active == statusFilter
 
-            matchesSearch && matchesType && matchesDebt && matchesStatus
+            val custAreaKey = cust.area.trim().ifBlank { "No Area" }
+            val matchesArea = selectedAreas.isEmpty() || custAreaKey in selectedAreas
+
+            val effectiveDue = viewModel.getCustomerTotalDue(cust)
+            val matchesDue = when (selectedDueFilter) {
+                CustomerDueFilter.ALL -> true
+                CustomerDueFilter.DUE -> effectiveDue > 0.01
+                CustomerDueFilter.CLEAR -> effectiveDue <= 0.01
+            }
+
+            val custAllocs = allocationsByCustomer[cust.id].orEmpty()
+            val allocHeldTotal = custAllocs.sumOf { it.emptyHeld.coerceAtLeast(0) }
+            val totalHeld = maxOf(cust.emptyBottlesOwed.coerceAtLeast(0), allocHeldTotal)
+            val matchesHoldCount = when (selectedHoldFilter) {
+                CustomerBottleHoldFilter.ALL -> true
+                CustomerBottleHoldFilter.HOLDING_ANY -> totalHeld > 0
+                CustomerBottleHoldFilter.HOLDING_1_TO_5 -> totalHeld in 1..5
+                CustomerBottleHoldFilter.HOLDING_6_PLUS -> totalHeld >= 6
+                CustomerBottleHoldFilter.ZERO_HELD -> totalHeld == 0
+            }
+            val matchesHeldSize = selectedHeldSizeIds.isEmpty() || selectedHeldSizeIds.any { reqSizeId ->
+                custAllocs.any { it.bottleSizeId == reqSizeId && it.emptyHeld > 0 }
+            }
+
+            matchesSearch && matchesType && matchesStatus && matchesArea && matchesDue && matchesHoldCount && matchesHeldSize
         }
         list.reversed()
     }
@@ -203,7 +265,6 @@ fun CustomerListScreen(
                                 selected = statusFilter == null,
                                 onClick = {
                                     selectedTypeFilter = null
-                                    showOnlyDebt = false
                                     statusFilter = null
                                 },
                                 modifier = Modifier
@@ -216,7 +277,6 @@ fun CustomerListScreen(
                                 accentColor = WaterMint,
                                 selected = statusFilter == true,
                                 onClick = {
-                                    showOnlyDebt = false
                                     statusFilter = if (statusFilter == true) null else true
                                 },
                                 modifier = Modifier
@@ -229,7 +289,6 @@ fun CustomerListScreen(
                                 accentColor = WarningAmber,
                                 selected = statusFilter == false,
                                 onClick = {
-                                    showOnlyDebt = false
                                     statusFilter = if (statusFilter == false) null else false
                                 },
                                 modifier = Modifier
@@ -241,13 +300,13 @@ fun CustomerListScreen(
                 }
             }
 
-            // 2. ACTION ROW: [+ Add New Customer] [Search 40dp] — Matching Delivery Tab
+            // 2. ACTION ROW: [+ Add New Customer] [Filter 40dp] [Search 40dp] — Matching Delivery & Expense Tabs
             item(key = "customer_action_row") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (canAddCustomer) {
                             Button(
@@ -276,14 +335,53 @@ fun CustomerListScreen(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp,
                                     maxLines = 1,
-                                    softWrap = false
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         } else {
                             Spacer(modifier = Modifier.weight(1f))
                         }
 
-                        // Compact Search Button (40.dp — same size as Delivery tab)
+                        // Compact Square Filter Button (40.dp — matching Delivery & Expense tabs)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (hasExtraFilter) WaterNavyPrimary else Color.White,
+                            shadowElevation = 1.dp,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable { showCustomerFilterDialog = true }
+                                .testTag("customer_filter_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.FilterList,
+                                    contentDescription = "Filter Customers",
+                                    tint = if (hasExtraFilter) Color.White else WaterNavyPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                if (activeExtraFilterCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 4.dp, end = 4.dp)
+                                            .size(14.dp)
+                                            .background(WarningAmber, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "$activeExtraFilterCount",
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = WaterNavyDark,
+                                            lineHeight = 8.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compact Search Button (40.dp — same size as Delivery & Expense tabs)
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = if (isSearchOpen || searchQuery.isNotEmpty()) WaterNavyPrimary else Color.White,
@@ -304,6 +402,66 @@ fun CustomerListScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
+                        }
+                    }
+
+                    // Active Filter Chips Strip
+                    AnimatedVisibility(
+                        visible = hasExtraFilter,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (selectedDueFilter != CustomerDueFilter.ALL) {
+                                CustomerActiveFilterChip(
+                                    label = selectedDueFilter.label,
+                                    tintColor = if (selectedDueFilter == CustomerDueFilter.DUE) ErrorRed else SuccessGreen,
+                                    onRemove = { selectedDueFilter = CustomerDueFilter.ALL }
+                                )
+                            }
+                            if (selectedHoldFilter != CustomerBottleHoldFilter.ALL) {
+                                CustomerActiveFilterChip(
+                                    label = "Hold: ${selectedHoldFilter.label}",
+                                    tintColor = Color(0xFF0D9488),
+                                    onRemove = { selectedHoldFilter = CustomerBottleHoldFilter.ALL }
+                                )
+                            }
+                            selectedHeldSizeIds.forEach { sizeId ->
+                                val lbl = bottleSizeLabelById[sizeId] ?: "Bottle"
+                                CustomerActiveFilterChip(
+                                    label = "$lbl Held",
+                                    tintColor = WaterNavyPrimary,
+                                    onRemove = { selectedHeldSizeIds = selectedHeldSizeIds - sizeId }
+                                )
+                            }
+                            selectedAreas.forEach { area ->
+                                CustomerActiveFilterChip(
+                                    label = area,
+                                    tintColor = Color(0xFF7C3AED),
+                                    onRemove = { selectedAreas = selectedAreas - area }
+                                )
+                            }
+                            Text(
+                                text = "Reset",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = ErrorRed,
+                                modifier = Modifier
+                                    .clickable {
+                                        selectedAreas = emptySet()
+                                        selectedDueFilter = CustomerDueFilter.ALL
+                                        selectedHoldFilter = CustomerBottleHoldFilter.ALL
+                                        selectedHeldSizeIds = emptySet()
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .testTag("customer_filter_reset_inline")
+                            )
                         }
                     }
 
@@ -397,7 +555,11 @@ fun CustomerListScreen(
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "No customers matched your search query",
+                                    text = if (hasExtraFilter) {
+                                        "No customers match the active filter"
+                                    } else {
+                                        "No customers matched your search query"
+                                    },
                                     color = TextMuted,
                                     fontSize = 11.sp
                                 )
@@ -406,66 +568,235 @@ fun CustomerListScreen(
                     }
                 }
             } else {
-                    items(filteredCustomers, key = { it.id }) { customer ->
-                        val isNewCustomer = viewModel.isRecordNewForCurrentUser(
-                            type = "customer",
-                            recordId = customer.id,
-                            createdByUid = customer.createdByUid,
-                            createdByName = customer.createdBy,
-                            createdAt = customer.createdAt,
-                            seenKeys = seenRecordKeys,
-                            user = currentUser
-                        )
-                        val isEditedCustomer = viewModel.isRecordEditedUnseenForCurrentUser(
-                            type = "customer",
-                            recordId = customer.id,
-                            lastEditedAt = customer.lastEditedAt,
-                            lastEditedByUid = customer.lastEditedByUid,
-                            lastEditedByName = customer.lastEditedBy,
-                            seenKeys = seenRecordKeys,
-                            user = currentUser
-                        )
-                        val custAiAlerts = remember(allAiAlerts, customer.id) {
-                            allAiAlerts.filter { it.targetType == AiTargetType.CUSTOMER && it.targetId == customer.id }
+                // Staff-style Table Header Bar
+                item(key = "customer_table_header") {
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                        color = WaterNavyPrimary.copy(alpha = 0.08f),
+                        border = BorderStroke(0.7.dp, BorderLight),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Customer & Mobile",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WaterNavyPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Status / Due",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WaterNavyPrimary,
+                                modifier = Modifier.width(64.dp)
+                            )
+                            Text(
+                                text = "Actions",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WaterNavyPrimary,
+                                modifier = Modifier.width(if (isViewOnly) 78.dp else 104.dp)
+                            )
                         }
-                        CustomerCard(
-                            customer = customer,
-                            effectiveDue = viewModel.getCustomerTotalDue(customer),
-                            isNew = isNewCustomer,
-                            isEdited = isEditedCustomer,
-                            aiAlerts = custAiAlerts,
-                            aiSettings = aiSettings,
-                            onOpenAiAlert = { activeAiAlert = it },
-                            onDismissNew = { viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt) },
-                            onDismissEdited = { viewModel.markRecordEditSeen("customer", customer.id, customer.lastEditedAt) },
-                            onClick = {
-                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
-                                onCustomerClick(customer)
-                            },
-                            onEdit = {
-                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
-                                customerToEdit = customer
-                            },
-                            onOpenBottleRates = {
-                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
-                                customerForBottleRate = customer
-                            },
-                            onOpenSecurityDeposit = {
-                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
-                                customerForSecurityDeposit = customer
-                            },
-                            onDeliver = {
-                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
-                                onNavigateToNewDelivery(customer)
-                            },
-                            onReceivePayment = {
-                                viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
-                                onNavigateToReceivePayment(customer)
-                            },
-                            isViewOnly = isViewOnly
-                        )
+                    }
+                }
+
+                items(filteredCustomers, key = { it.id }) { customer ->
+                    val isNewCustomer = viewModel.isRecordNewForCurrentUser(
+                        type = "customer",
+                        recordId = customer.id,
+                        createdByUid = customer.createdByUid,
+                        createdByName = customer.createdBy,
+                        createdAt = customer.createdAt,
+                        seenKeys = seenRecordKeys,
+                        user = currentUser
+                    )
+                    val isEditedCustomer = viewModel.isRecordEditedUnseenForCurrentUser(
+                        type = "customer",
+                        recordId = customer.id,
+                        lastEditedAt = customer.lastEditedAt,
+                        lastEditedByUid = customer.lastEditedByUid,
+                        lastEditedByName = customer.lastEditedBy,
+                        seenKeys = seenRecordKeys,
+                        user = currentUser
+                    )
+                    val custAiAlerts = remember(allAiAlerts, customer.id) {
+                        allAiAlerts.filter { it.targetType == AiTargetType.CUSTOMER && it.targetId == customer.id }
+                    }
+                    CustomerCard(
+                        customer = customer,
+                        effectiveDue = viewModel.getCustomerTotalDue(customer),
+                        isNew = isNewCustomer,
+                        isEdited = isEditedCustomer,
+                        aiAlerts = custAiAlerts,
+                        aiSettings = aiSettings,
+                        onOpenAiAlert = { activeAiAlert = it },
+                        onDismissNew = { viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt) },
+                        onDismissEdited = { viewModel.markRecordEditSeen("customer", customer.id, customer.lastEditedAt) },
+                        onClick = {
+                            viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
+                            onCustomerClick(customer)
+                        },
+                        onEdit = {
+                            viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
+                            customerToEdit = customer
+                        },
+                        onToggleActive = {
+                            viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
+                            customerToToggleActive = customer
+                        },
+                        onDelete = {
+                            viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
+                            customerToDelete = customer
+                        },
+                        onOpenBottleRates = {
+                            viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
+                            customerForBottleRate = customer
+                        },
+                        onOpenSecurityDeposit = {
+                            viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
+                            customerForSecurityDeposit = customer
+                        },
+                        onDeliver = {
+                            viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
+                            onNavigateToNewDelivery(customer)
+                        },
+                        onReceivePayment = {
+                            viewModel.markRecordSeen("customer", customer.id, customer.lastEditedAt)
+                            onNavigateToReceivePayment(customer)
+                        },
+                        isViewOnly = isViewOnly,
+                        canEdit = canEditCustomer,
+                        canDelete = canDeleteCustomer
+                    )
                 }
             }
+    }
+
+    if (showCustomerFilterDialog) {
+        CustomerFilterDialog(
+            customers = customers,
+            bottleSizes = bottleSizes,
+            initialAreas = selectedAreas,
+            initialDueFilter = selectedDueFilter,
+            initialHoldFilter = selectedHoldFilter,
+            initialHeldSizeIds = selectedHeldSizeIds,
+            onApply = { areas, dueFilter, holdFilter, heldSizeIds ->
+                selectedAreas = areas
+                selectedDueFilter = dueFilter
+                selectedHoldFilter = holdFilter
+                selectedHeldSizeIds = heldSizeIds
+                showCustomerFilterDialog = false
+            },
+            onDismiss = { showCustomerFilterDialog = false }
+        )
+    }
+
+    customerToToggleActive?.let { target ->
+        AlertDialog(
+            onDismissRequest = { customerToToggleActive = null },
+            containerColor = Color.White,
+            icon = {
+                Icon(
+                    imageVector = if (target.active) Icons.Default.Block else Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = if (target.active) WarningOrange else SuccessGreen,
+                    modifier = Modifier.size(30.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = if (target.active) "Mark Customer Inactive?" else "Mark Customer Active?",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = WaterNavyPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = if (target.active) {
+                        "Are you sure you want to mark ${target.name} as Inactive?"
+                    } else {
+                        "Restore ${target.name} back to Active status?"
+                    },
+                    fontSize = 11.sp,
+                    color = TextPrimaryDark
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.toggleCustomerActive(target.id)
+                        customerToToggleActive = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (target.active) WarningOrange else SuccessGreen,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(if (target.active) "Mark Inactive" else "Mark Active", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { customerToToggleActive = null }) {
+                    Text("Cancel", color = TextSecondaryDark)
+                }
+            }
+        )
+    }
+
+    customerToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { customerToDelete = null },
+            containerColor = Color.White,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.DeleteForever,
+                    contentDescription = null,
+                    tint = ErrorRed,
+                    modifier = Modifier.size(30.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Delete Customer?",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = ErrorRed
+                )
+            },
+            text = {
+                Text(
+                    text = "Delete ${target.name} (${target.customerCode})? Customers with pending dues or held bottles cannot be deleted.",
+                    fontSize = 11.sp,
+                    color = TextPrimaryDark
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCustomer(target.id)
+                        customerToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = Color.White),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("Delete", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { customerToDelete = null }) {
+                    Text("Cancel", color = TextSecondaryDark)
+                }
+            }
+        )
     }
 
     if (activeAiAlert != null) {
@@ -536,6 +867,41 @@ fun CustomerListScreen(
 }
 
 @Composable
+private fun CustomerActiveFilterChip(
+    label: String,
+    tintColor: Color,
+    onRemove: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = tintColor.copy(alpha = 0.10f),
+        border = BorderStroke(0.8.dp, tintColor.copy(alpha = 0.35f)),
+        modifier = Modifier.clickable(onClick = onRemove)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = tintColor,
+                maxLines = 1,
+                softWrap = false
+            )
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Remove filter",
+                tint = tintColor,
+                modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+}
+
+@Composable
 fun CustomerCard(
     customer: Customer,
     effectiveDue: Double = customer.currentBalance,
@@ -543,11 +909,15 @@ fun CustomerCard(
     onDismissNew: () -> Unit = {},
     onClick: () -> Unit,
     onEdit: () -> Unit,
+    onToggleActive: () -> Unit = {},
+    onDelete: () -> Unit = {},
     onOpenBottleRates: () -> Unit,
     onOpenSecurityDeposit: () -> Unit,
     onDeliver: () -> Unit,
     onReceivePayment: () -> Unit,
     isViewOnly: Boolean = false,
+    canEdit: Boolean = true,
+    canDelete: Boolean = true,
     isEdited: Boolean = false,
     onDismissEdited: () -> Unit = {},
     aiAlerts: List<AiAlertItem> = emptyList(),
@@ -555,195 +925,391 @@ fun CustomerCard(
     onOpenAiAlert: (AiAlertItem) -> Unit = {}
 ) {
     val context = LocalContext.current
+    var showRowMenu by remember(customer.id) { mutableStateOf(false) }
+
     val missingDetails = remember(customer.name, customer.phone, customer.whatsapp, customer.area, customer.address) {
         customer.missingDetailLabels()
     }
     val hasMissingDetails = missingDetails.isNotEmpty()
 
-    Card(
-        shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = aiAuditCardContainerColor(aiAlerts, aiSettings, Color.White)),
-        border = aiAuditCardBorder(aiAlerts, aiSettings, BorderStroke(0.6.dp, BorderLight.copy(alpha = 0.75f))),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    val initialLetter = remember(customer.name) {
+        customer.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
+    }
+    val avatarBg = if (customer.active) Color(0xFFE0F2FE) else ErrorRedLight
+    val avatarFg = if (customer.active) WaterNavyPrimary else ErrorRed
+    val primaryAiAlert = remember(aiAlerts, aiSettings.enabled) {
+        if (aiSettings.enabled) aiAlerts.firstOrNull() else null
+    }
+
+    // Strict uniform height (58.dp) matching Settings Staff table rows — NEW & AI badges overlay cleanly without changing row height
+    Surface(
+        shape = RoundedCornerShape(9.dp),
+        color = aiAuditCardContainerColor(
+            aiAlerts,
+            aiSettings,
+            if (customer.active) Color.White else Color(0xFFFEF2F2).copy(alpha = 0.45f)
+        ),
+        border = aiAuditCardBorder(aiAlerts, aiSettings, BorderStroke(0.6.dp, BorderLight.copy(alpha = 0.8f))),
+        shadowElevation = 0.5.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .height(58.dp)
             .clickable { onClick() }
             .testTag("customer_card_${customer.id}")
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Row 1: Code + Name + Status/AI/Badges + Due Amount
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            // 1. Small Initial Circle Avatar (with non-height-expanding overlay badges for NEW/Edited & AI)
+            Box(
+                modifier = Modifier.size(34.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = if (customer.active) WaterSkyLight else ErrorRedLight
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(avatarBg),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = customer.customerCode,
-                        color = if (customer.active) WaterNavyPrimary else ErrorRed,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 8.5.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        text = initialLetter,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = avatarFg
                     )
                 }
 
+                // NEW / EDITED micro-badge tucked on top-right of avatar (zero height impact)
+                if (isNew || isEdited) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isNew) SuccessGreen else WaterAqua,
+                        border = BorderStroke(1.dp, Color.White),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(13.dp)
+                            .clickable {
+                                if (isNew) onDismissNew() else onDismissEdited()
+                            }
+                            .testTag(if (isNew) "new_customer_badge_${customer.id}" else "edited_customer_badge_${customer.id}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (isNew) "N" else "E",
+                                fontSize = 7.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                lineHeight = 7.sp
+                            )
+                        }
+                    }
+                }
+
+                // AI suggestion micro-badge tucked on bottom-right of avatar (zero height impact)
+                if (primaryAiAlert != null) {
+                    val hasAudit = aiAlerts.any { it.isAuditHighlight }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (hasAudit) ErrorRed else Color(0xFF7C3AED),
+                        border = BorderStroke(1.dp, Color.White),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(14.dp)
+                            .clickable { onOpenAiAlert(primaryAiAlert) }
+                            .testTag("ai_customer_badge_${customer.id}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "AI Suggestion",
+                                tint = Color.White,
+                                modifier = Modifier.size(8.5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            // 2. Customer Name + Mobile Number stacked directly underneath
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 4.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
                 Text(
                     text = customer.name,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = WaterNavyDark,
+                    color = if (customer.active) WaterNavyDark else TextSecondaryDark,
                     maxLines = 1,
                     softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    overflow = TextOverflow.Ellipsis
                 )
+                Text(
+                    text = customer.phone.ifBlank { "-" },
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = TextSecondaryDark,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-                if (aiSettings.enabled && aiAlerts.isNotEmpty()) {
-                    InlineAiRowIndicators(
-                        alerts = aiAlerts,
-                        settings = aiSettings,
-                        onOpenAlert = onOpenAiAlert
+            // 3. Status + Dues Amount
+            Column(
+                modifier = Modifier
+                    .width(56.dp)
+                    .padding(end = 3.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (customer.active) SuccessGreenLight else ErrorRedLight
+                ) {
+                    Text(
+                        text = if (customer.active) "Active" else "Inactive",
+                        fontSize = 7.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (customer.active) SuccessGreen else ErrorRed,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                     )
                 }
+                Text(
+                    text = if (effectiveDue > 0.01) "Rs.${effectiveDue.toInt()}" else "Clear",
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (effectiveDue > 0.01) ErrorRed else SuccessGreen,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-                if (hasMissingDetails) {
+            // 4. Blinking Orange Missing-Detail Dot (compact slot)
+            if (hasMissingDetails) {
+                Box(
+                    modifier = Modifier
+                        .width(12.dp)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.Center
+                ) {
                     BlinkingOrangeDot(
-                        dotSize = 8.dp,
+                        dotSize = 7.dp,
                         description = "Missing details: ${missingDetails.joinToString(", ")}",
                         modifier = Modifier.testTag("customer_missing_dot_${customer.id}")
                     )
                 }
+            } else {
+                Spacer(modifier = Modifier.width(3.dp))
+            }
 
-                if (isNew) {
-                    NewItemBadge(
-                        onClick = onDismissNew,
-                        modifier = Modifier.testTag("new_customer_badge_${customer.id}")
-                    )
+            // 5. Compact Square Quick Action Buttons: Call, WhatsApp, Delivery
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                // Call square button
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = WaterSkyLight,
+                    modifier = Modifier
+                        .size(25.dp)
+                        .clickable {
+                            val phoneNum = com.example.util.PhoneFormatUtil.normalizeDialNumber(customer.phone)
+                            if (phoneNum.isNotBlank()) {
+                                val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNum"))
+                                try { context.startActivity(intent) } catch (_: Exception) {}
+                            } else {
+                                Toast.makeText(context, "No phone number saved", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .testTag("customer_call_${customer.id}")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Call,
+                            contentDescription = "Call Customer",
+                            tint = WaterNavyPrimary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
 
-                if (isEdited) {
-                    EditedItemBadge(
-                        onClick = onDismissEdited,
-                        modifier = Modifier.testTag("edited_customer_badge_${customer.id}")
-                    )
+                // WhatsApp square button
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = SuccessGreenLight,
+                    modifier = Modifier
+                        .size(25.dp)
+                        .clickable {
+                            val rawNum = if (customer.whatsapp.isNotBlank()) customer.whatsapp else customer.phone
+                            val targetNum = com.example.util.PhoneFormatUtil.normalizeWhatsAppNumber(rawNum)
+                            if (targetNum.isNotBlank()) {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$targetNum"))
+                                try { context.startActivity(intent) } catch (_: Exception) {
+                                    Toast.makeText(context, "WhatsApp not available", Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                Toast.makeText(context, "No WhatsApp/phone number saved", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .testTag("customer_whatsapp_${customer.id}")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Chat,
+                            contentDescription = "WhatsApp",
+                            tint = SuccessGreen,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
 
-                if (effectiveDue > 0.01) {
-                    Text(
-                        text = "Due ${effectiveDue.toInt()}",
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = ErrorRed,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                // Delivery square button
+                if (!isViewOnly) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = WaterNavyPrimary,
+                        modifier = Modifier
+                            .size(25.dp)
+                            .clickable(onClick = onDeliver)
+                            .testTag("customer_deliver_${customer.id}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.LocalShipping,
+                                contentDescription = "Deliver",
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
                 }
             }
 
-            // Row 2: Compact Phone/Area + Inline Quick Actions (WhatsApp, Call, Deliver)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f).padding(end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+            // 6. 3-Dots Action Menu (View Detail, Edit, Mark Active/Inactive, Delete)
+            Box {
+                IconButton(
+                    onClick = { showRowMenu = true },
+                    modifier = Modifier
+                        .size(26.dp)
+                        .testTag("customer_menu_${customer.id}")
                 ) {
                     Icon(
-                        Icons.Default.Phone,
-                        contentDescription = "Mobile Number",
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Customer Actions",
                         tint = TextSecondaryDark,
-                        modifier = Modifier.size(11.dp)
-                    )
-                    Text(
-                        text = buildString {
-                            append(customer.phone.ifBlank { "-" })
-                            if (customer.area.isNotBlank()) {
-                                append(" • ")
-                                append(customer.area)
-                            }
-                        },
-                        fontSize = 9.2.sp,
-                        color = TextSecondaryDark,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.size(16.dp)
                     )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                DropdownMenu(
+                    expanded = showRowMenu,
+                    onDismissRequest = { showRowMenu = false }
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = SuccessGreenLight,
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clickable {
-                                val rawNum = if (customer.whatsapp.isNotBlank()) customer.whatsapp else customer.phone
-                                val targetNum = com.example.util.PhoneFormatUtil.normalizeWhatsAppNumber(rawNum)
-                                if (targetNum.isNotBlank()) {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$targetNum"))
-                                    try { context.startActivity(intent) } catch (_: Exception) {
-                                        Toast.makeText(context, "WhatsApp not available", Toast.LENGTH_SHORT).show()
-                                    }
-                                } else {
-                                    Toast.makeText(context, "No WhatsApp/phone number saved", Toast.LENGTH_SHORT).show()
-                                }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "View Detail",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = WaterNavyPrimary
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Visibility,
+                                contentDescription = null,
+                                tint = WaterNavyPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        },
+                        onClick = {
+                            showRowMenu = false
+                            onClick()
+                        }
+                    )
+                    if (canEdit) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Edit",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = WaterNavyDark
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = null,
+                                    tint = WaterAqua,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            },
+                            onClick = {
+                                showRowMenu = false
+                                onEdit()
                             }
-                            .testTag("customer_whatsapp_${customer.id}")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Chat, contentDescription = "WhatsApp", tint = SuccessGreen, modifier = Modifier.size(13.dp))
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = WaterSkyLight,
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clickable {
-                                val phoneNum = com.example.util.PhoneFormatUtil.normalizeDialNumber(customer.phone)
-                                if (phoneNum.isNotBlank()) {
-                                    val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNum"))
-                                    try { context.startActivity(intent) } catch (_: Exception) {}
-                                } else {
-                                    Toast.makeText(context, "No phone number saved", Toast.LENGTH_SHORT).show()
-                                }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (customer.active) "Mark Inactive" else "Mark Active",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (customer.active) WarningOrange else SuccessGreen
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (customer.active) Icons.Default.Block else Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = if (customer.active) WarningOrange else SuccessGreen,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            },
+                            onClick = {
+                                showRowMenu = false
+                                onToggleActive()
                             }
-                            .testTag("customer_call_${customer.id}")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Call, contentDescription = "Call Customer", tint = WaterNavyPrimary, modifier = Modifier.size(13.dp))
-                        }
+                        )
                     }
-
-                    if (!isViewOnly) {
-                        Button(
-                            onClick = onDeliver,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            colors = waterPrimaryButtonColors(),
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier
-                                .height(26.dp)
-                                .testTag("customer_deliver_${customer.id}")
-                        ) {
-                            Icon(Icons.Default.LocalShipping, contentDescription = null, modifier = Modifier.size(12.dp))
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text("Deliver", fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                        }
+                    if (canDelete) {
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Delete",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ErrorRed
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = ErrorRed,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            },
+                            onClick = {
+                                showRowMenu = false
+                                onDelete()
+                            }
+                        )
                     }
                 }
             }

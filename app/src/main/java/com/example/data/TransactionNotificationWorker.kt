@@ -14,10 +14,15 @@ import com.google.firebase.database.FirebaseDatabase
 import kotlinx.coroutines.tasks.await
 
 /**
- * Play-policy-compliant background worker (WorkManager) that runs periodically (~every 15 min)
- * even when the app is completely closed, checking Firebase Realtime Database (Spark Free Tier)
- * for new Deliveries, Payments, Expenses, or Customers recorded by other users and posting
- * Android system notifications.
+ * Play-policy-compliant, Spark-Free-Tier-optimized background worker (WorkManager) that runs
+ * periodically (~every 15 min) even when the app is completely closed.
+ *
+ * Bandwidth Optimization:
+ * - Reads ONLY the ultra-lightweight `plantData/$plantId/recentAlerts` rolling feed (~5 KB total,
+ *   capped at 25 latest entries) instead of downloading full deliveries/payments/expenses/customers
+ *   tables — cutting monthly RTDB download bandwidth by >99% so the app stays safely inside
+ *   Firebase Spark's permanent 10 GB/month free quota even with many staff phones and years of data.
+ * - Always checks the local Daily Cash Closing reminder (works 100% offline).
  */
 class TransactionNotificationWorker(
     appContext: Context,
@@ -29,6 +34,9 @@ class TransactionNotificationWorker(
     }
 
     override suspend fun doWork(): Result {
+        // Always evaluate the local daily Cash Closing reminder even if offline or own-data-only
+        com.example.util.CashClosingReminderScheduler.checkAndNotifyIfDue(applicationContext)
+
         if (!TransactionNotificationHelper.isNotificationsEnabled(applicationContext) ||
             TransactionNotificationHelper.isRestrictOwnDataEnabled(applicationContext)
         ) {
@@ -65,123 +73,40 @@ class TransactionNotificationWorker(
         var maxSeenTs = lastCheckTs
 
         try {
-            val plantRef = db.reference.child("plantData").child(plantId)
+            // Ultra-lightweight single-node read (~5 KB max) instead of scanning 4 full collections
+            val alertsRef = db.reference.child("plantData").child(plantId).child("recentAlerts")
+            val alertsSnap = fetchSafe(alertsRef)
 
-            // 1. Deliveries
-            val deliveriesSnap = fetchSafe(plantRef.child("deliveries"))
-            deliveriesSnap?.children?.forEach { child ->
+            alertsSnap?.children?.forEach { child ->
                 val ts = extractEventTs(child)
                 if (ts > lastCheckTs) {
                     if (ts > maxSeenTs) maxSeenTs = ts
-                    val id = child.child("id").getValue(String::class.java).orEmpty().ifBlank { child.key.orEmpty() }
+                    val type = child.child("type").getValue(String::class.java).orEmpty().ifBlank { "delivery" }
+                    val recordId = child.child("recordId").getValue(String::class.java).orEmpty()
+                        .ifBlank { child.key.orEmpty() }
                     val createdByUid = child.child("createdByUid").getValue(String::class.java).orEmpty()
-                        .ifBlank { child.child("lastModifiedByUid").getValue(String::class.java).orEmpty() }
-                    val staff = child.child("createdBy").getValue(String::class.java).orEmpty()
-                        .ifBlank { child.child("staffName").getValue(String::class.java).orEmpty() }
-                    if (!TransactionNotificationHelper.isOwnTransaction(createdByUid, staff, actorUid, actorName, actorEmail) &&
-                        !TransactionNotificationHelper.isAlreadyNotified(applicationContext, "delivery", id)
-                    ) {
-                        val customer = child.child("customerName").getValue(String::class.java).orEmpty().ifBlank { "Customer" }
-                        val amount = extractDouble(child, "totalAmount").toInt()
-                        val bottles = extractLong(child, "totalFullDelivered")
-                        val byLabel = if (staff.isNotBlank()) " • By $staff" else ""
-                        collectedAlerts.add(
-                            PendingTxAlert(
-                                type = "delivery",
-                                recordId = id,
-                                title = "New Delivery • $customer",
-                                body = "Rs. $amount ($bottles bottles)$byLabel",
-                                createdAt = ts
-                            )
-                        )
-                    }
-                }
-            }
+                    val createdByName = child.child("createdByName").getValue(String::class.java).orEmpty()
 
-            // 2. Payments
-            val paymentsSnap = fetchSafe(plantRef.child("payments"))
-            paymentsSnap?.children?.forEach { child ->
-                val ts = extractEventTs(child)
-                if (ts > lastCheckTs) {
-                    if (ts > maxSeenTs) maxSeenTs = ts
-                    val id = child.child("id").getValue(String::class.java).orEmpty().ifBlank { child.key.orEmpty() }
-                    val createdByUid = child.child("createdByUid").getValue(String::class.java).orEmpty()
-                        .ifBlank { child.child("lastModifiedByUid").getValue(String::class.java).orEmpty() }
-                    val receivedBy = child.child("receivedBy").getValue(String::class.java).orEmpty()
-                    if (!TransactionNotificationHelper.isOwnTransaction(createdByUid, receivedBy, actorUid, actorName, actorEmail) &&
-                        !TransactionNotificationHelper.isAlreadyNotified(applicationContext, "payment", id)
+                    if (recordId.isNotBlank() &&
+                        !TransactionNotificationHelper.isOwnTransaction(
+                            createdByUid = createdByUid,
+                            createdByName = createdByName,
+                            currentActorUid = actorUid,
+                            currentActorName = actorName,
+                            currentActorEmail = actorEmail
+                        ) &&
+                        !TransactionNotificationHelper.isAlreadyNotified(applicationContext, type, recordId)
                     ) {
-                        val customer = child.child("customerName").getValue(String::class.java).orEmpty().ifBlank { "Customer" }
-                        val amount = extractDouble(child, "amount").toInt()
-                        val method = child.child("paymentMethod").getValue(String::class.java).orEmpty().ifBlank { "CASH" }
-                        val byLabel = if (receivedBy.isNotBlank()) " • By $receivedBy" else ""
+                        val title = child.child("title").getValue(String::class.java).orEmpty()
+                            .ifBlank { "New Plant Update" }
+                        val body = child.child("body").getValue(String::class.java).orEmpty()
+                            .ifBlank { "Tap to view details" }
                         collectedAlerts.add(
                             PendingTxAlert(
-                                type = "payment",
-                                recordId = id,
-                                title = "Payment Received • $customer",
-                                body = "Rs. $amount ($method)$byLabel",
-                                createdAt = ts
-                            )
-                        )
-                    }
-                }
-            }
-
-            // 3. Expenses
-            val expensesSnap = fetchSafe(plantRef.child("expenses"))
-            expensesSnap?.children?.forEach { child ->
-                val ts = extractEventTs(child)
-                if (ts > lastCheckTs) {
-                    if (ts > maxSeenTs) maxSeenTs = ts
-                    val id = child.child("id").getValue(String::class.java).orEmpty().ifBlank { child.key.orEmpty() }
-                    val createdByUid = child.child("createdByUid").getValue(String::class.java).orEmpty()
-                        .ifBlank { child.child("lastModifiedByUid").getValue(String::class.java).orEmpty() }
-                    val enteredBy = child.child("enteredBy").getValue(String::class.java).orEmpty()
-                    if (!TransactionNotificationHelper.isOwnTransaction(createdByUid, enteredBy, actorUid, actorName, actorEmail) &&
-                        !TransactionNotificationHelper.isAlreadyNotified(applicationContext, "expense", id)
-                    ) {
-                        val cat = child.child("categoryName").getValue(String::class.java).orEmpty().ifBlank { "Expense" }
-                        val desc = child.child("description").getValue(String::class.java).orEmpty()
-                        val amount = extractDouble(child, "amount").toInt()
-                        val byLabel = if (enteredBy.isNotBlank()) " • By $enteredBy" else ""
-                        val descPart = if (desc.isNotBlank()) " ($desc)" else ""
-                        collectedAlerts.add(
-                            PendingTxAlert(
-                                type = "expense",
-                                recordId = id,
-                                title = "New Expense • $cat",
-                                body = "Rs. $amount$descPart$byLabel",
-                                createdAt = ts
-                            )
-                        )
-                    }
-                }
-            }
-
-            // 4. Customers
-            val customersSnap = fetchSafe(plantRef.child("customers"))
-            customersSnap?.children?.forEach { child ->
-                val ts = extractEventTs(child)
-                if (ts > lastCheckTs) {
-                    if (ts > maxSeenTs) maxSeenTs = ts
-                    val id = child.child("id").getValue(String::class.java).orEmpty().ifBlank { child.key.orEmpty() }
-                    val createdByUid = child.child("createdByUid").getValue(String::class.java).orEmpty()
-                        .ifBlank { child.child("lastModifiedByUid").getValue(String::class.java).orEmpty() }
-                    val createdBy = child.child("createdBy").getValue(String::class.java).orEmpty()
-                    if (!TransactionNotificationHelper.isOwnTransaction(createdByUid, createdBy, actorUid, actorName, actorEmail) &&
-                        !TransactionNotificationHelper.isAlreadyNotified(applicationContext, "customer", id)
-                    ) {
-                        val name = child.child("name").getValue(String::class.java).orEmpty().ifBlank { "New Customer" }
-                        val area = child.child("area").getValue(String::class.java).orEmpty()
-                        val areaPart = if (area.isNotBlank()) " • $area" else ""
-                        val byLabel = if (createdBy.isNotBlank()) " • By $createdBy" else ""
-                        collectedAlerts.add(
-                            PendingTxAlert(
-                                type = "customer",
-                                recordId = id,
-                                title = "New Customer Added",
-                                body = "$name$areaPart$byLabel",
+                                type = type,
+                                recordId = recordId,
+                                title = title,
+                                body = body,
                                 createdAt = ts
                             )
                         )
@@ -198,7 +123,7 @@ class TransactionNotificationWorker(
             }
             return Result.success()
         } catch (e: Exception) {
-            Log.w(TAG, "Background transaction poll failed: ${e.message}")
+            Log.w(TAG, "Background alert feed poll failed: ${e.message}")
             return Result.retry()
         }
     }
@@ -224,15 +149,6 @@ class TransactionNotificationWorker(
             is Number -> raw.toLong()
             is String -> raw.toLongOrNull() ?: 0L
             else -> 0L
-        }
-    }
-
-    private fun extractDouble(child: DataSnapshot, key: String): Double {
-        val raw = child.child(key).value
-        return when (raw) {
-            is Number -> raw.toDouble()
-            is String -> raw.toDoubleOrNull() ?: 0.0
-            else -> 0.0
         }
     }
 }

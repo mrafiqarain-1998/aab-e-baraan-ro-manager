@@ -51,7 +51,8 @@ data class PlantBackupData(
     val bottleCostings: List<BottleCostingRecord> = emptyList(),
     val monthlyRecurringExpenses: List<MonthlyRecurringExpense> = emptyList(),
     val monthlyOperationalCosts: List<MonthlyOperationalCostRecord> = emptyList(),
-    val plantWorkers: List<PlantWorker> = emptyList()
+    val plantWorkers: List<PlantWorker> = emptyList(),
+    val customerOrders: List<CustomerOrder> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)

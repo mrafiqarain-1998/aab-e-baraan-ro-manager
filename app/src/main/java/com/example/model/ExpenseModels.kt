@@ -64,6 +64,7 @@ data class Expense(
     val staffMemberId: String = "",
     val staffMemberName: String = "",
     val salaryMonth: String = "", // Optional YYYY-MM target month when paying Staff Salary (e.g., previous month)
+    val expenseTargetMonth: String = "", // Optional YYYY-MM target accounting month (e.g., RO Plant / Vehicle Maintenance)
     val lastEditedAt: Long = 0L,
     val lastEditedBy: String = "",
     val lastEditedByUid: String = "",
@@ -71,6 +72,15 @@ data class Expense(
     val editHistory: List<RecordEditHistoryEntry> = emptyList(),
     val viewedBy: List<RecordViewEntry> = emptyList()
 ) {
+    /**
+     * Effective YYYY-MM accounting month for monthly operational costing & AI analytics.
+     * Honors explicit target month (RO Plant / Vehicle Maintenance or Staff Salary), falling back to voucher date.
+     */
+    val effectiveAccountingMonth: String
+        get() = expenseTargetMonth.trim().take(7)
+            .ifBlank { salaryMonth.trim().take(7) }
+            .ifBlank { date.take(7) }
+
     /**
      * Unified inventory line items across both new multi-item inventory expenses
      * and legacy single-item linked expenses.

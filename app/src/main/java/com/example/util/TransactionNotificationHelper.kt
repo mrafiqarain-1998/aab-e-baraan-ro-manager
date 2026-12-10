@@ -45,6 +45,10 @@ object TransactionNotificationHelper {
     private const val CHANNEL_NAME = "Plant Transactions & Updates"
     private const val CHANNEL_DESC = "Alerts when staff or admin adds deliveries, payments, expenses, or customers"
 
+    const val CASH_CLOSING_CHANNEL_ID = "aab_cash_closing_reminders"
+    private const val CASH_CLOSING_CHANNEL_NAME = "Daily Cash Closing Reminders"
+    private const val CASH_CLOSING_CHANNEL_DESC = "Daily mobile alerts when Cash Closing is pending at your configured closing time"
+
     private const val PREFS_NAME = "aab_tx_notify_prefs"
     private const val KEY_ACTIVE_PLANT_ID = "active_plant_id"
     private const val KEY_ACTOR_UID = "actor_uid"
@@ -76,8 +80,10 @@ object TransactionNotificationHelper {
             } catch (e: Exception) {
                 Log.w(TAG, "Unable to cancel background notification worker: ${e.message}")
             }
+            CashClosingReminderScheduler.cancelScheduledReminder(context)
         } else {
             scheduleBackgroundSyncWorker(context)
+            CashClosingReminderScheduler.scheduleDailyReminder(context)
         }
     }
 
@@ -99,8 +105,22 @@ object TransactionNotificationHelper {
                     ).apply {
                         description = CHANNEL_DESC
                         enableVibration(true)
+                        lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
                     }
                     manager.createNotificationChannel(channel)
+                }
+                val existingClosing = manager.getNotificationChannel(CASH_CLOSING_CHANNEL_ID)
+                if (existingClosing == null) {
+                    val closingChannel = NotificationChannel(
+                        CASH_CLOSING_CHANNEL_ID,
+                        CASH_CLOSING_CHANNEL_NAME,
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = CASH_CLOSING_CHANNEL_DESC
+                        enableVibration(true)
+                        lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+                    }
+                    manager.createNotificationChannel(closingChannel)
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Unable to create notification channel: ${e.message}")
@@ -315,11 +335,14 @@ object TransactionNotificationHelper {
             )
 
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_notification_water)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
                 .build()
@@ -338,12 +361,63 @@ object TransactionNotificationHelper {
         }
     }
 
+    fun postCashClosingReminderNotification(
+        context: Context,
+        dateStr: String,
+        closingTimeLabel: String
+    ): Boolean {
+        if (!isNotificationsEnabled(context) || !hasNotificationPermission(context)) return false
+        createNotificationChannel(context)
+        return try {
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("notification_tx_type", "cash_closing")
+                putExtra("notification_tx_id", dateStr)
+            }
+            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                CashClosingReminderScheduler.NOTIFICATION_ID_CASH_CLOSING,
+                launchIntent,
+                pendingFlags
+            )
+
+            val title = "Daily Cash Closing Pending ($closingTimeLabel)"
+            val body = "Aaj ($dateStr) ki Daily Cash Closing abhi submit nahi hui. Tap kar ke cash closing mukammal karein."
+            val notification = NotificationCompat.Builder(context, CASH_CLOSING_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification_water)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+
+            NotificationManagerCompat.from(context).notify(
+                CashClosingReminderScheduler.NOTIFICATION_ID_CASH_CLOSING,
+                notification
+            )
+            true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Cash closing notification permission missing: ${e.message}")
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to show cash closing reminder: ${e.message}")
+            false
+        }
+    }
+
     fun scheduleBackgroundSyncWorker(context: Context) {
         if (!isNotificationsEnabled(context)) {
             try {
                 WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
             } catch (_: Exception) {
             }
+            CashClosingReminderScheduler.cancelScheduledReminder(context)
             return
         }
         try {
@@ -367,5 +441,6 @@ object TransactionNotificationHelper {
         } catch (e: Exception) {
             Log.w(TAG, "WorkManager scheduling skipped: ${e.message}")
         }
+        CashClosingReminderScheduler.scheduleDailyReminder(context)
     }
 }

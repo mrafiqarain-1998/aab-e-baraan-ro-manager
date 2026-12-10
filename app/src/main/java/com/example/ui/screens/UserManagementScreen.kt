@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -54,68 +57,100 @@ fun UserManagementScreen(
     viewModel: WaterPlantViewModel
 ) {
     val currentUser by viewModel.currentUser.collectAsState()
-    var activeTab by remember { mutableStateOf(StaffAndUserSubTab.USER_MANAGEMENT) }
+    val canViewUsers = viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.VIEW)
+    val canViewPlantStaff = viewModel.hasPermission(AppModule.PLANT_STAFF, PermissionAction.VIEW)
 
-    val canManageWorkers = viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.ADD) ||
-        viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.EDIT) ||
-        viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)
+    val visibleTabs = remember(canViewUsers, canViewPlantStaff) {
+        buildList {
+            if (canViewUsers) add(StaffAndUserSubTab.USER_MANAGEMENT)
+            if (canViewPlantStaff) add(StaffAndUserSubTab.STAFF)
+        }
+    }
+    var activeTab by remember(visibleTabs) {
+        mutableStateOf(visibleTabs.firstOrNull() ?: StaffAndUserSubTab.USER_MANAGEMENT)
+    }
+    LaunchedEffect(visibleTabs) {
+        if (visibleTabs.isNotEmpty() && activeTab !in visibleTabs) {
+            activeTab = visibleTabs.first()
+        }
+    }
+
+    if (visibleTabs.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(WaterSkySurface)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "You do not have permission to view Users or Staff.",
+                color = TextSecondaryDark,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(WaterSkySurface)
     ) {
-        // 2-Tab Bar: 1- User Management | 2- Staff
-        Surface(
-            color = WaterNavyPrimary,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            TabRow(
-                selectedTabIndex = activeTab.ordinal,
-                containerColor = WaterNavyPrimary,
-                contentColor = Color.White,
-                indicator = { tabPositions ->
-                    val idx = activeTab.ordinal
-                    if (idx < tabPositions.size) {
-                        TabRowDefaults.SecondaryIndicator(
-                            Modifier.tabIndicatorOffset(tabPositions[idx]),
-                            color = WaterMint,
-                            height = 2.5.dp
+        if (visibleTabs.size > 1) {
+            // 2-Tab Bar: 1- User Management | 2- Staff
+            Surface(
+                color = WaterNavyPrimary,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val selectedIdx = visibleTabs.indexOf(activeTab).coerceAtLeast(0)
+                TabRow(
+                    selectedTabIndex = selectedIdx,
+                    containerColor = WaterNavyPrimary,
+                    contentColor = Color.White,
+                    indicator = { tabPositions ->
+                        if (selectedIdx < tabPositions.size) {
+                            TabRowDefaults.SecondaryIndicator(
+                                Modifier.tabIndicatorOffset(tabPositions[selectedIdx]),
+                                color = WaterMint,
+                                height = 2.5.dp
+                            )
+                        }
+                    },
+                    divider = {}
+                ) {
+                    visibleTabs.forEach { tab ->
+                        val isSelected = activeTab == tab
+                        Tab(
+                            selected = isSelected,
+                            onClick = { activeTab = tab },
+                            modifier = Modifier
+                                .height(42.dp)
+                                .testTag("staff_user_tab_${tab.name.lowercase()}"),
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = null,
+                                        tint = if (isSelected) WaterMint else Color.White.copy(alpha = 0.8f),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = tab.title,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        fontSize = 11.sp,
+                                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         )
                     }
-                },
-                divider = {}
-            ) {
-                StaffAndUserSubTab.entries.forEach { tab ->
-                    val isSelected = activeTab == tab
-                    Tab(
-                        selected = isSelected,
-                        onClick = { activeTab = tab },
-                        modifier = Modifier
-                            .height(42.dp)
-                            .testTag("staff_user_tab_${tab.name.lowercase()}"),
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = null,
-                                    tint = if (isSelected) WaterMint else Color.White.copy(alpha = 0.8f),
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = tab.title,
-                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    fontSize = 11.sp,
-                                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.85f),
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    )
                 }
             }
         }
@@ -130,9 +165,11 @@ fun UserManagementScreen(
                     UserAccountsSubTab(viewModel = viewModel)
                 }
                 StaffAndUserSubTab.STAFF -> {
+                    val canManagePlantStaff = viewModel.hasPermission(AppModule.PLANT_STAFF, PermissionAction.MANAGE) ||
+                        currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN
                     StaffManagementSubTab(
                         viewModel = viewModel,
-                        isAdmin = canManageWorkers || currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN
+                        isAdmin = canManagePlantStaff
                     )
                 }
             }
@@ -152,8 +189,11 @@ private fun UserAccountsSubTab(
     val plantBranches by viewModel.plantBranches.collectAsState()
     val activePlantId by viewModel.activePlantId.collectAsState()
 
-    val canManageUsers = viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE) ||
-        viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.ADD)
+    val canAddUsers = viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.ADD) ||
+        viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)
+    val canEditUsers = viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.EDIT) ||
+        viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)
+    val canDeleteUsers = viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.DELETE)
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var showChangeOwnPwdDialog by remember { mutableStateOf(false) }
@@ -385,7 +425,7 @@ private fun UserAccountsSubTab(
                     )
                 }
 
-                if (canManageUsers) {
+                if (canAddUsers) {
                     Button(
                         onClick = { showCreateDialog = true },
                         colors = waterPrimaryButtonColors(),
@@ -471,8 +511,9 @@ private fun UserAccountsSubTab(
                             acc.id == "user_admin_01" ||
                             acc.username.equals("admin", ignoreCase = true)
                         val isPrimaryOrSelf = isProtectedAdmin || acc.id == currentUser.id
-                        val canEditThisProfile = canManageUsers && (!isProtectedAdmin || currentUser.isSuperAdmin) &&
+                        val canEditThisProfile = canEditUsers && (!isProtectedAdmin || currentUser.isSuperAdmin) &&
                             (acc.id != currentUser.id || currentUser.isSuperAdmin)
+                        val canChangeThisPassword = canEditUsers && (!isProtectedAdmin || currentUser.isSuperAdmin)
                         var showRowMenu by remember(acc.id) { mutableStateOf(false) }
 
                         val initialLetter = acc.name.trim().firstOrNull()?.uppercaseChar()?.toString()
@@ -636,46 +677,52 @@ private fun UserAccountsSubTab(
                                             }
                                         )
                                     }
-                                    DropdownMenuItem(
-                                        text = { Text("Change Password", fontSize = 11.sp, color = TextPrimaryDark) },
-                                        leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(16.dp)) },
-                                        onClick = {
-                                            showRowMenu = false
-                                            accountToChangePassword = acc
-                                        }
-                                    )
-                                    if (!isPrimaryOrSelf && canManageUsers) {
+                                    if (canChangeThisPassword) {
+                                        DropdownMenuItem(
+                                            text = { Text("Change Password", fontSize = 11.sp, color = TextPrimaryDark) },
+                                            leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(16.dp)) },
+                                            onClick = {
+                                                showRowMenu = false
+                                                accountToChangePassword = acc
+                                            }
+                                        )
+                                    }
+                                    if (!isPrimaryOrSelf && (canEditUsers || canDeleteUsers)) {
                                         HorizontalDivider(color = BorderLight.copy(alpha = 0.7f))
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    if (acc.active) "Mark Inactive" else "Mark Active",
-                                                    fontSize = 11.sp,
-                                                    color = if (acc.active) WarningOrange else SuccessGreen,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    if (acc.active) Icons.Default.PauseCircle else Icons.Default.CheckCircle,
-                                                    contentDescription = null,
-                                                    tint = if (acc.active) WarningOrange else SuccessGreen,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            },
-                                            onClick = {
-                                                showRowMenu = false
-                                                accountToToggleActive = acc
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Delete", fontSize = 11.sp, color = ErrorRed, fontWeight = FontWeight.Bold) },
-                                            leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(16.dp)) },
-                                            onClick = {
-                                                showRowMenu = false
-                                                accountToDelete = acc
-                                            }
-                                        )
+                                        if (canEditUsers) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        if (acc.active) "Mark Inactive" else "Mark Active",
+                                                        fontSize = 11.sp,
+                                                        color = if (acc.active) WarningOrange else SuccessGreen,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        if (acc.active) Icons.Default.PauseCircle else Icons.Default.CheckCircle,
+                                                        contentDescription = null,
+                                                        tint = if (acc.active) WarningOrange else SuccessGreen,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showRowMenu = false
+                                                    accountToToggleActive = acc
+                                                }
+                                            )
+                                        }
+                                        if (canDeleteUsers) {
+                                            DropdownMenuItem(
+                                                text = { Text("Delete", fontSize = 11.sp, color = ErrorRed, fontWeight = FontWeight.Bold) },
+                                                leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(16.dp)) },
+                                                onClick = {
+                                                    showRowMenu = false
+                                                    accountToDelete = acc
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -698,6 +745,7 @@ private fun UserAccountsSubTab(
             currentUser = currentUser,
             plantBranches = plantBranches,
             activePlantId = activePlantId,
+            canEditRights = canEditUsers,
             onDismiss = { selectedAccountForRights = null },
             onSaveAccount = { updated ->
                 AppHaptics.performSave(view)
@@ -707,7 +755,7 @@ private fun UserAccountsSubTab(
         )
     }
 
-    // 1. Create User Account Dialog (Unified Role + Other Users Data + Module Rights Matrix)
+    // 1. Create User Account Dialog (with collapsible Assign Rights button)
     if (showCreateDialog) {
         var name by remember { mutableStateOf("") }
         var username by remember { mutableStateOf("") }
@@ -719,6 +767,7 @@ private fun UserAccountsSubTab(
         var otherUserDataActions by remember { mutableStateOf(PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet()) }
         var selectedBranches by remember { mutableStateOf(setOf(activePlantId.ifBlank { PermissionDefaults.DEFAULT_PLANT_ID })) }
         var restrictToTodayOnly by remember { mutableStateOf(false) }
+        var showAssignRights by remember { mutableStateOf(false) }
         var errorMsg by remember { mutableStateOf<String?>(null) }
 
         val hasUnsaved = name.isNotBlank() || username.isNotBlank() || password.isNotBlank() || phone.isNotBlank() || googleEmail.isNotBlank()
@@ -839,37 +888,98 @@ private fun UserAccountsSubTab(
                 color = WaterBlueMedium
             )
 
-            RoleAndDataAccessCard(
-                selectedRole = selectedRole,
-                canAssignAdmin = currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN,
-                onRoleSelected = { role ->
-                    selectedRole = role
-                    customPerms = PermissionDefaults.defaultPermissionsForRole(role)
-                    otherUserDataActions = when (role) {
-                        UserRole.ADMIN -> PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet()
-                        UserRole.INCHARGE -> PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet()
-                        UserRole.VIEW_ONLY -> setOf(PermissionAction.VIEW.name)
+            // Collapsible "Assign Rights" button — closed by default until tapped
+            val enabledModulesCount = AppModule.entries.count { customPerms[it.name].orEmpty().isNotEmpty() }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (showAssignRights) WaterNavyPrimary else WaterSkyLight,
+                border = BorderStroke(1.dp, if (showAssignRights) WaterNavyPrimary else WaterAqua.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showAssignRights = !showAssignRights }
+                    .testTag("toggle_assign_rights_btn")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AdminPanelSettings,
+                            contentDescription = null,
+                            tint = if (showAssignRights) WaterMint else WaterNavyPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Assign Rights",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (showAssignRights) Color.White else WaterNavyPrimary
+                            )
+                            Text(
+                                text = "${selectedRole.displayName} • $enabledModulesCount/${AppModule.entries.size} modules",
+                                fontSize = 8.5.sp,
+                                color = if (showAssignRights) WaterSkyLight else TextSecondaryDark
+                            )
+                        }
                     }
-                },
-                otherUserDataActions = otherUserDataActions,
-                onOtherUserDataActionsChanged = { otherUserDataActions = it },
-                restrictToTodayOnly = restrictToTodayOnly,
-                onRestrictTodayOnlyChanged = { restrictToTodayOnly = it },
-                plantBranches = plantBranches,
-                selectedBranches = selectedBranches,
-                onToggleBranch = { bId ->
-                    selectedBranches = if (bId in selectedBranches) {
-                        if (selectedBranches.size > 1) selectedBranches - bId else selectedBranches
-                    } else {
-                        selectedBranches + bId
-                    }
+                    Icon(
+                        imageVector = if (showAssignRights) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (showAssignRights) "Hide Assign Rights" else "Show Assign Rights",
+                        tint = if (showAssignRights) Color.White else WaterNavyPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
-            )
+            }
 
-            UnifiedModuleRightsMatrixCard(
-                permissions = customPerms,
-                onPermissionsChanged = { customPerms = it }
-            )
+            AnimatedVisibility(
+                visible = showAssignRights,
+                enter = expandVertically(),
+                exit = shrinkVertically()
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RoleAndDataAccessCard(
+                        selectedRole = selectedRole,
+                        canAssignAdmin = currentUser.isSuperAdmin || currentUser.role == UserRole.ADMIN,
+                        onRoleSelected = { role ->
+                            selectedRole = role
+                            customPerms = PermissionDefaults.defaultPermissionsForRole(role)
+                            otherUserDataActions = when (role) {
+                                UserRole.ADMIN -> PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet()
+                                UserRole.INCHARGE -> PermissionDefaults.ALL_OTHER_USER_DATA_ACTION_NAMES.toSet()
+                                UserRole.VIEW_ONLY -> setOf(PermissionAction.VIEW.name)
+                            }
+                        },
+                        restrictToTodayOnly = restrictToTodayOnly,
+                        onRestrictTodayOnlyChanged = { restrictToTodayOnly = it },
+                        plantBranches = plantBranches,
+                        selectedBranches = selectedBranches,
+                        onToggleBranch = { bId ->
+                            selectedBranches = if (bId in selectedBranches) {
+                                if (selectedBranches.size > 1) selectedBranches - bId else selectedBranches
+                            } else {
+                                selectedBranches + bId
+                            }
+                        }
+                    )
+
+                    UnifiedModuleRightsMatrixCard(
+                        permissions = customPerms,
+                        onPermissionsChanged = { customPerms = it },
+                        otherUserDataActions = otherUserDataActions,
+                        onOtherUserDataActionsChanged = { otherUserDataActions = it },
+                        isAdminRole = selectedRole == UserRole.ADMIN
+                    )
+                }
+            }
 
             if (errorMsg != null) {
                 Text(errorMsg!!, color = ErrorRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)

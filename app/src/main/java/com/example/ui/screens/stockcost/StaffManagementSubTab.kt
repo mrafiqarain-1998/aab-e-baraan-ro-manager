@@ -66,11 +66,14 @@ fun StaffManagementSubTab(
     val workers by viewModel.plantWorkers.collectAsState()
     val expenses by viewModel.expenses.collectAsState()
 
-    val canManageWorkers = isAdmin ||
-        viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.ADD) ||
-        viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.EDIT) ||
-        viewModel.hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE) ||
-        viewModel.hasPermission(AppModule.EXPENSES, PermissionAction.ADD)
+    val canAddStaff = isAdmin ||
+        viewModel.hasPermission(AppModule.PLANT_STAFF, PermissionAction.ADD) ||
+        viewModel.hasPermission(AppModule.PLANT_STAFF, PermissionAction.MANAGE)
+    val canEditStaff = isAdmin ||
+        viewModel.hasPermission(AppModule.PLANT_STAFF, PermissionAction.EDIT) ||
+        viewModel.hasPermission(AppModule.PLANT_STAFF, PermissionAction.MANAGE)
+    val canDeleteStaff = isAdmin ||
+        viewModel.hasPermission(AppModule.PLANT_STAFF, PermissionAction.DELETE)
 
     var monthOffset by remember { mutableStateOf(0) }
     val selectedMonthKey = remember(monthOffset) {
@@ -251,7 +254,7 @@ fun StaffManagementSubTab(
                     )
                 }
 
-                if (canManageWorkers) {
+                if (canAddStaff) {
                     Button(
                         onClick = { showAddWorkerDialog = true },
                         colors = waterPrimaryButtonColors(),
@@ -491,7 +494,7 @@ fun StaffManagementSubTab(
                                                 workerForDetails = worker
                                             }
                                         )
-                                        if (canManageWorkers) {
+                                        if (canEditStaff) {
                                             DropdownMenuItem(
                                                 text = { Text("Edit Staff", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = WaterBlueDeep) },
                                                 leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = WaterBlueDeep, modifier = Modifier.size(16.dp)) },
@@ -500,7 +503,11 @@ fun StaffManagementSubTab(
                                                     workerToEdit = worker
                                                 }
                                             )
+                                        }
+                                        if (canEditStaff || canDeleteStaff) {
                                             HorizontalDivider(color = BorderLight.copy(alpha = 0.7f))
+                                        }
+                                        if (canEditStaff) {
                                             DropdownMenuItem(
                                                 text = {
                                                     Text(
@@ -523,6 +530,8 @@ fun StaffManagementSubTab(
                                                     workerToToggleActive = worker
                                                 }
                                             )
+                                        }
+                                        if (canDeleteStaff) {
                                             DropdownMenuItem(
                                                 text = { Text("Delete", fontSize = 11.sp, color = ErrorRed, fontWeight = FontWeight.Bold) },
                                                 leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(16.dp)) },
@@ -593,7 +602,8 @@ fun StaffManagementSubTab(
             worker = liveWorker,
             summary = summary,
             monthLabel = selectedMonthLabel,
-            canManage = canManageWorkers,
+            canEdit = canEditStaff,
+            canDelete = canDeleteStaff,
             onDismiss = { workerForDetails = null },
             onEdit = {
                 workerForDetails = null
@@ -734,7 +744,8 @@ private fun StaffDetailDialog(
     worker: PlantWorker,
     summary: WorkerSalarySummary,
     monthLabel: String,
-    canManage: Boolean,
+    canEdit: Boolean,
+    canDelete: Boolean,
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
     onRequestToggleActive: () -> Unit,
@@ -983,60 +994,64 @@ private fun StaffDetailDialog(
                     }
 
                     // Quick Action Buttons (Edit / Mark Inactive / Delete)
-                    if (canManage) {
+                    if (canEdit || canDelete) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = onEdit,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.4f)),
-                                modifier = Modifier.weight(1f).height(36.dp)
-                            ) {
-                                Icon(Icons.Default.Edit, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Edit", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
+                            if (canEdit) {
+                                OutlinedButton(
+                                    onClick = onEdit,
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    border = BorderStroke(1.dp, WaterNavyPrimary.copy(alpha = 0.4f)),
+                                    modifier = Modifier.weight(1f).height(36.dp)
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Edit", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary)
+                                }
+
+                                FilledTonalButton(
+                                    onClick = onRequestToggleActive,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (worker.active) WarningOrangeLight else SuccessGreenLight,
+                                        contentColor = if (worker.active) WarningOrange else SuccessGreen
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1.25f).height(36.dp)
+                                ) {
+                                    Icon(
+                                        if (worker.active) Icons.Default.PauseCircle else Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        if (worker.active) "Inactive" else "Active",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
+                                    )
+                                }
                             }
 
-                            FilledTonalButton(
-                                onClick = onRequestToggleActive,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = if (worker.active) WarningOrangeLight else SuccessGreenLight,
-                                    contentColor = if (worker.active) WarningOrange else SuccessGreen
-                                ),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1.25f).height(36.dp)
-                            ) {
-                                Icon(
-                                    if (worker.active) Icons.Default.PauseCircle else Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    if (worker.active) "Inactive" else "Active",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1
-                                )
-                            }
-
-                            FilledTonalButton(
-                                onClick = onRequestDelete,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = ErrorRedLight,
-                                    contentColor = ErrorRed
-                                ),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(0.95f).height(36.dp)
-                            ) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Delete", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                            if (canDelete) {
+                                FilledTonalButton(
+                                    onClick = onRequestDelete,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = ErrorRedLight,
+                                        contentColor = ErrorRed
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(0.95f).height(36.dp)
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Delete", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -1153,20 +1168,83 @@ private fun StaffWorkerFormDialog(
             modifier = Modifier.fillMaxWidth().testTag("worker_name_input")
         )
 
-        // Row 2: Designation + Mobile Phone (Smart 2-Column Alignment)
+        // Row 2: Designation + Mobile Phone (Smart 2-Column Alignment — exact 38.dp height match)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.Bottom
         ) {
-            Box(modifier = Modifier.weight(1f)) {
-                CompactDropdownField(
-                    label = "Designation (عہدہ)",
-                    selectedText = designation,
-                    options = WORKER_DESIGNATIONS,
-                    optionLabel = { it },
-                    onOptionSelected = { designation = it }
+            var showDesignationMenu by remember { mutableStateOf(false) }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Designation (عہدہ)",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = WaterNavyPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.dp, BorderLight),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .clickable { showDesignationMenu = true }
+                            .testTag("worker_designation_dropdown")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = designation,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimaryDark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Select Designation",
+                                tint = WaterNavyPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = showDesignationMenu,
+                        onDismissRequest = { showDesignationMenu = false },
+                        containerColor = Color.White
+                    ) {
+                        WORKER_DESIGNATIONS.forEach { roleOption ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = roleOption,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (roleOption == designation) FontWeight.ExtraBold else FontWeight.Medium,
+                                        color = if (roleOption == designation) WaterNavyPrimary else TextPrimaryDark
+                                    )
+                                },
+                                onClick = {
+                                    designation = roleOption
+                                    showDesignationMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
             }
             CompactFormTextField(
                 value = phone,

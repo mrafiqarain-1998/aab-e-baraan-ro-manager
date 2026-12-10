@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -53,6 +54,7 @@ import com.example.model.AiAlertItem
 import com.example.model.AiFixActionType
 import com.example.model.AutoUpdateSchedule
 import com.example.model.Customer
+import com.example.model.CustomerOrder
 import kotlinx.coroutines.delay
 import com.example.ui.components.AabLogoWatermarkOverlay
 import com.example.ui.components.AabTopAppBar
@@ -76,29 +78,35 @@ import com.example.viewmodel.WaterPlantViewModel
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
-enum class AppScreen(val title: String, val urduTitle: String, val icon: ImageVector) {
-    DASHBOARD("Dashboard", "ڈیش بورڈ", Icons.Default.Dashboard),
-    DELIVERIES("Deliveries", "ترسیلات", Icons.Default.LocalShipping),
-    CUSTOMERS("Customers", "گاہک", Icons.Default.People),
-    STOCK("Stock & Cost", "اسٹاک و لاگت", Icons.Default.Inventory2),
-    SETTINGS("Settings", "سیٹنگز", Icons.Default.Settings),
-    CASH_CLOSING("Cash Closing", "کیش بندش", Icons.Default.PointOfSale),
-    EXPENSES("Expenses", "اخراجات", Icons.Default.ReceiptLong),
-    REPORTS("Reports", "رپورٹ", Icons.Default.Assessment),
-    NEW_DELIVERY("New Delivery", "نئی ڈیلیوری", Icons.Default.AddShoppingCart),
-    RECEIVE_PAYMENT("Receive Payment", "وصولی", Icons.Default.Payments),
-    CUSTOMER_DETAIL("Customer Details", "گاہک کھاتہ", Icons.Default.Person),
-    BOTTLE_SIZES("Bottle Sizes & Rates", "سائز و ریٹ", Icons.Default.Tune),
-    USER_MANAGEMENT("Staff Login Accounts", "عملہ لاگ ان", Icons.Default.AdminPanelSettings),
-    BACKUP_RESTORE("Backup & Restore", "بیک اپ اور بحالی", Icons.Default.CloudSync),
-    AUDIT_HISTORY("Audit Trail", "آڈٹ ریکارڈ", Icons.Default.History),
-    SYNC_CENTER("Sync & Updates", "سنک اور اپڈیٹس", Icons.Default.CloudDone),
-    APPROVALS("Approvals", "منظوریاں", Icons.Default.FactCheck)
+enum class AppScreen(
+    val title: String,
+    val urduTitle: String,
+    val icon: ImageVector,
+    val accentColor: Color = WaterNavyPrimary
+) {
+    DASHBOARD("Dashboard", "ڈیش بورڈ", Icons.Default.Dashboard, Color(0xFF1D4ED8)),
+    DELIVERIES("Deliveries", "ترسیلات", Icons.Default.LocalShipping, Color(0xFF0D9488)),
+    CUSTOMERS("Customers", "گاہک", Icons.Default.People, Color(0xFF7C3AED)),
+    STOCK("Stock & Cost", "اسٹاک و لاگت", Icons.Default.Inventory2, Color(0xFF059669)),
+    SETTINGS("Settings", "سیٹنگز", Icons.Default.Settings, Color(0xFFD97706)),
+    CASH_CLOSING("Cash Closing", "کیش بندش", Icons.Default.PointOfSale, Color(0xFF0284C7)),
+    EXPENSES("Expenses", "اخراجات", Icons.Default.ReceiptLong, Color(0xFFE11D48)),
+    REPORTS("Reports", "رپورٹ", Icons.Default.Assessment, Color(0xFF2563EB)),
+    NEW_DELIVERY("New Delivery", "نئی ڈیلیوری", Icons.Default.AddShoppingCart, Color(0xFF0D9488)),
+    RECEIVE_PAYMENT("Receive Payment", "وصولی", Icons.Default.Payments, Color(0xFF059669)),
+    CUSTOMER_DETAIL("Customer Details", "گاہک کھاتہ", Icons.Default.Person, Color(0xFF7C3AED)),
+    BOTTLE_SIZES("Bottle Sizes & Rates", "سائز و ریٹ", Icons.Default.Tune, Color(0xFF059669)),
+    USER_MANAGEMENT("Staff Login Accounts", "عملہ لاگ ان", Icons.Default.AdminPanelSettings, Color(0xFFD97706)),
+    BACKUP_RESTORE("Backup & Restore", "بیک اپ اور بحالی", Icons.Default.CloudSync, Color(0xFF0284C7)),
+    AUDIT_HISTORY("Audit Trail", "آڈٹ ریکارڈ", Icons.Default.History, Color(0xFF4F46E5)),
+    SYNC_CENTER("Sync & Updates", "سنک اور اپڈیٹس", Icons.Default.CloudDone, Color(0xFF0284C7)),
+    APPROVALS("Approvals", "منظوریاں", Icons.Default.FactCheck, Color(0xFFEA580C))
 }
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: WaterPlantViewModel by viewModels()
+    private val pendingNotificationRoute = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -106,6 +114,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         TransactionNotificationHelper.createNotificationChannel(applicationContext)
         TransactionNotificationHelper.scheduleBackgroundSyncWorker(applicationContext)
+        pendingNotificationRoute.value = intent?.getStringExtra("notification_tx_type")
 
         setContent {
             val context = LocalContext.current
@@ -115,6 +124,7 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme(darkTheme = false) {
                 var isAuthenticated by remember { mutableStateOf(viewModel.isUserLoggedIn()) }
                 var showBrandSplash by rememberSaveable { mutableStateOf(true) }
+                val notificationRoute = pendingNotificationRoute.value
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (!isAuthenticated) {
@@ -125,6 +135,8 @@ class MainActivity : ComponentActivity() {
                     } else {
                         MainAppScaffold(
                             viewModel = viewModel,
+                            initialNotificationType = notificationRoute,
+                            onNotificationRouteConsumed = { pendingNotificationRoute.value = null },
                             onLogout = {
                                 GoogleSignInHelper.clearAndSignOut(
                                     credentialManager = credentialManager,
@@ -150,12 +162,22 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra("notification_tx_type")?.takeIf { it.isNotBlank() }?.let { route ->
+            pendingNotificationRoute.value = route
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainAppScaffold(
     viewModel: WaterPlantViewModel,
+    initialNotificationType: String? = null,
+    onNotificationRouteConsumed: () -> Unit = {},
     onLogout: () -> Unit = {}
 ) {
     val currentUser by viewModel.currentUser.collectAsState()
@@ -189,6 +211,7 @@ fun MainAppScaffold(
     val canViewCustomers = viewModel.hasPermission(com.example.model.AppModule.CUSTOMERS, com.example.model.PermissionAction.VIEW)
     val canViewExpenses = viewModel.hasPermission(com.example.model.AppModule.EXPENSES, com.example.model.PermissionAction.VIEW)
     val canViewStock = viewModel.hasPermission(com.example.model.AppModule.BOTTLE_STOCK, com.example.model.PermissionAction.VIEW) ||
+        viewModel.hasPermission(com.example.model.AppModule.COSTING_PNL, com.example.model.PermissionAction.VIEW) ||
         viewModel.hasPermission(com.example.model.AppModule.FACTORY_MATERIALS, com.example.model.PermissionAction.VIEW) ||
         viewModel.hasPermission(com.example.model.AppModule.BOTTLE_ISSUE, com.example.model.PermissionAction.VIEW) ||
         viewModel.hasPermission(com.example.model.AppModule.REFILL_BATCHES, com.example.model.PermissionAction.VIEW)
@@ -197,7 +220,9 @@ fun MainAppScaffold(
     val canViewPayments = viewModel.hasPermission(com.example.model.AppModule.PAYMENTS_BALANCES, com.example.model.PermissionAction.VIEW)
     val canAddPayment = viewModel.hasPermission(com.example.model.AppModule.PAYMENTS_BALANCES, com.example.model.PermissionAction.ADD)
     val canManageSizes = viewModel.hasPermission(com.example.model.AppModule.BOTTLE_STOCK, com.example.model.PermissionAction.MANAGE)
-    val canManageStaff = viewModel.hasPermission(com.example.model.AppModule.STAFF_MANAGEMENT, com.example.model.PermissionAction.VIEW)
+    val canManageStaff = viewModel.hasPermission(com.example.model.AppModule.STAFF_MANAGEMENT, com.example.model.PermissionAction.VIEW) ||
+        viewModel.hasPermission(com.example.model.AppModule.PLANT_STAFF, com.example.model.PermissionAction.VIEW)
+    val canViewAiAssistant = viewModel.hasPermission(com.example.model.AppModule.AI_ASSISTANT, com.example.model.PermissionAction.VIEW)
     val canManageBackup = viewModel.hasPermission(com.example.model.AppModule.SETTINGS, com.example.model.PermissionAction.VIEW)
     val canViewAudit = viewModel.hasPermission(com.example.model.AppModule.AUDIT_HISTORY, com.example.model.PermissionAction.VIEW)
     val canAccessApprovals = currentUser.role == com.example.model.UserRole.ADMIN ||
@@ -209,6 +234,9 @@ fun MainAppScaffold(
     val gestureSettings by viewModel.gestureSettings.collectAsState()
     val allAiAlerts by viewModel.allAiAlerts.collectAsState()
     val onlineAiState by viewModel.onlineAiState.collectAsState()
+    val aiChatMessages by viewModel.aiChatMessages.collectAsState()
+    val isAiChatStreaming by viewModel.isAiChatStreaming.collectAsState()
+    val dashboardStats by viewModel.dashboardStats.collectAsState()
     val customers by viewModel.customers.collectAsState()
     val isAdmin = currentUser.isSuperAdmin || currentUser.role == com.example.model.UserRole.ADMIN
 
@@ -257,8 +285,10 @@ fun MainAppScaffold(
     var currentScreen by remember { mutableStateOf(homeTab) }
     var screenStack by remember { mutableStateOf(listOf(homeTab)) }
     var activeCustomerForAction by remember { mutableStateOf<Customer?>(null) }
+    var activeOrderForDelivery by remember { mutableStateOf<CustomerOrder?>(null) }
     var tabReselectCounter by remember { mutableStateOf(0) }
     var showAiInsightsPanel by remember { mutableStateOf(false) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
     var settingsInitialTab by remember { mutableStateOf<SettingsSubTab?>(null) }
     var settingsNavNonce by remember { mutableIntStateOf(0) }
 
@@ -335,7 +365,25 @@ fun MainAppScaffold(
         }
     }
 
+    LaunchedEffect(initialNotificationType, currentUser.id) {
+        val targetType = initialNotificationType?.trim()?.lowercase() ?: return@LaunchedEffect
+        val targetScreen = when (targetType) {
+            "cash_closing" -> AppScreen.CASH_CLOSING
+            "expense" -> AppScreen.EXPENSES
+            "delivery", "payment" -> AppScreen.DELIVERIES
+            "customer" -> AppScreen.CUSTOMERS
+            else -> null
+        }
+        if (targetScreen != null && isScreenPermitted(targetScreen)) {
+            navigateTo(targetScreen)
+        }
+        onNotificationRouteConsumed()
+    }
+
     fun navigateBack() {
+        if (currentScreen == AppScreen.NEW_DELIVERY) {
+            activeOrderForDelivery = null
+        }
         if (screenStack.size > 1) {
             val newStack = screenStack.dropLast(1)
             val target = newStack.last()
@@ -497,7 +545,7 @@ fun MainAppScaffold(
                         }
                     } else null,
                     actions = {
-                        if (isAdmin || canViewReports || canViewDashboard) {
+                        if (canViewAiAssistant) {
                             TooltipBox(
                                 positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
                                 tooltip = { PlainTooltip { Text("AI Alerts & Insights") } },
@@ -566,67 +614,78 @@ fun MainAppScaffold(
         },
         bottomBar = {
             if (!isSubScreen && permittedNavItems.isNotEmpty()) {
-                NavigationBar(
-                    containerColor = Color.White,
-                    tonalElevation = 6.dp
-                ) {
-                    permittedNavItems.forEach { screen ->
-                        NavigationBarItem(
-                            selected = currentScreen == screen,
-                            alwaysShowLabel = true,
-                            onClick = {
-                                AppHaptics.performFilter(localView)
-                                if (currentScreen == screen) {
-                                    if (screen == AppScreen.SETTINGS) {
-                                        settingsInitialTab = null
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(
+                        thickness = 0.8.dp,
+                        color = Color(0xFFE2E8F0)
+                    )
+                    NavigationBar(
+                        containerColor = Color.White,
+                        tonalElevation = 4.dp
+                    ) {
+                        permittedNavItems.forEach { screen ->
+                            val isSelected = currentScreen == screen
+                            val tabAccent = screen.accentColor
+                            NavigationBarItem(
+                                selected = isSelected,
+                                alwaysShowLabel = true,
+                                onClick = {
+                                    AppHaptics.performFilter(localView)
+                                    if (currentScreen == screen) {
+                                        if (screen == AppScreen.SETTINGS) {
+                                            settingsInitialTab = null
+                                        }
+                                        tabReselectCounter += 1
+                                    } else {
+                                        if (screen == AppScreen.SETTINGS) {
+                                            settingsInitialTab = null
+                                        }
+                                        screenStack = if (screen == homeTab) listOf(homeTab) else listOf(homeTab, screen)
+                                        currentScreen = screen
                                     }
-                                    tabReselectCounter += 1
-                                } else {
-                                    if (screen == AppScreen.SETTINGS) {
-                                        settingsInitialTab = null
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = screen.icon,
+                                        contentDescription = screen.title,
+                                        tint = if (isSelected) tabAccent else tabAccent.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(if (isSelected) 21.dp else 19.5.dp)
+                                    )
+                                },
+                                label = {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = screen.title,
+                                            maxLines = 1,
+                                            fontSize = 8.sp,
+                                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
+                                            color = if (isSelected) tabAccent else tabAccent.copy(alpha = 0.86f),
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = screen.urduTitle,
+                                            maxLines = 1,
+                                            fontSize = 7.5.sp,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (isSelected) tabAccent.copy(alpha = 0.82f) else TextSecondaryDark,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                    screenStack = if (screen == homeTab) listOf(homeTab) else listOf(homeTab, screen)
-                                    currentScreen = screen
-                                }
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = screen.icon,
-                                    contentDescription = screen.title,
-                                    modifier = Modifier.size(20.dp)
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = tabAccent,
+                                    selectedTextColor = tabAccent,
+                                    unselectedIconColor = tabAccent.copy(alpha = 0.72f),
+                                    unselectedTextColor = tabAccent.copy(alpha = 0.86f),
+                                    indicatorColor = tabAccent.copy(alpha = 0.14f)
                                 )
-                            },
-                            label = {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = screen.title,
-                                        maxLines = 1,
-                                        fontSize = 8.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = screen.urduTitle,
-                                        maxLines = 1,
-                                        fontSize = 7.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = WaterNavyPrimary,
-                                selectedTextColor = WaterNavyPrimary,
-                                unselectedIconColor = TextSecondaryDark,
-                                unselectedTextColor = TextSecondaryDark,
-                                indicatorColor = WaterAqua.copy(alpha = 0.18f)
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -716,10 +775,23 @@ fun MainAppScaffold(
                     }
                 }
             }
-            Box(
+            PullToRefreshBox(
+                isRefreshing = isPullRefreshing,
+                onRefresh = {
+                    if (!isPullRefreshing) {
+                        AppHaptics.performFilter(localView)
+                        isPullRefreshing = true
+                        viewModel.refreshDataFromCloud()
+                        coroutineScope.launch {
+                            delay(850L)
+                            isPullRefreshing = false
+                        }
+                    }
+                },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .testTag("global_pull_to_refresh")
             ) {
             when (currentScreen) {
                 AppScreen.DASHBOARD -> {
@@ -728,6 +800,7 @@ fun MainAppScaffold(
                         tabReselectCounter = tabReselectCounter,
                         onNavigateToNewDelivery = {
                             activeCustomerForAction = null
+                            activeOrderForDelivery = null
                             navigateTo(AppScreen.NEW_DELIVERY)
                         },
                         onNavigateToCustomers = { navigateTo(AppScreen.CUSTOMERS) },
@@ -752,6 +825,12 @@ fun MainAppScaffold(
                         tabReselectCounter = tabReselectCounter,
                         onNewDeliveryClick = {
                             activeCustomerForAction = null
+                            activeOrderForDelivery = null
+                            navigateTo(AppScreen.NEW_DELIVERY)
+                        },
+                        onDeliverOrder = { order ->
+                            activeCustomerForAction = null
+                            activeOrderForDelivery = order
                             navigateTo(AppScreen.NEW_DELIVERY)
                         }
                     )
@@ -767,6 +846,7 @@ fun MainAppScaffold(
                         },
                         onNavigateToNewDelivery = { customer ->
                             activeCustomerForAction = customer
+                            activeOrderForDelivery = null
                             navigateTo(AppScreen.NEW_DELIVERY)
                         },
                         onNavigateToReceivePayment = { customer ->
@@ -784,6 +864,7 @@ fun MainAppScaffold(
                             onBack = { navigateBack() },
                             onDeliver = { cust ->
                                 activeCustomerForAction = cust
+                                activeOrderForDelivery = null
                                 navigateTo(AppScreen.NEW_DELIVERY)
                             },
                             onReceivePayment = { cust ->
@@ -802,7 +883,9 @@ fun MainAppScaffold(
                     NewDeliveryScreen(
                         viewModel = viewModel,
                         preSelectedCustomer = activeCustomerForAction,
+                        preSelectedOrder = activeOrderForDelivery,
                         onDeliverySaved = {
+                            activeOrderForDelivery = null
                             navigateBack()
                         }
                     )
@@ -989,11 +1072,36 @@ fun MainAppScaffold(
     }
 
     if (showAiInsightsPanel) {
+        val todayCashSummaryForAi = remember(dashboardStats, allAiAlerts, showAiInsightsPanel) {
+            viewModel.getDailyCashSummary()
+        }
+        val todaySummaryForAi = remember(dashboardStats, allAiAlerts, aiSettings, showAiInsightsPanel) {
+            viewModel.buildTodaySummaryForShare()
+        }
         AiAlertsInsightsDialog(
             alerts = allAiAlerts,
             settings = aiSettings,
             onlineAiState = onlineAiState,
             isAdmin = isAdmin,
+            chatMessages = aiChatMessages,
+            isChatStreaming = isAiChatStreaming,
+            todaySummaryText = todaySummaryForAi,
+            dailyBrief = com.example.ui.components.AiDailyBriefStats(
+                todaySales = dashboardStats.todaySales,
+                todayDeliveriesCount = dashboardStats.deliveryCount,
+                todayExpenses = dashboardStats.todayExpenses,
+                liveCashInHand = todayCashSummaryForAi.liveCashInHand
+            ),
+            onSendChatMessage = { q -> viewModel.sendAiChatMessage(q) },
+            onClearChat = { viewModel.clearAiChat() },
+            onShareText = { textToShare ->
+                com.example.util.PdfGenerator.shareText(
+                    context = context,
+                    text = textToShare,
+                    subject = "Aab e Baraan — Daily Summary",
+                    chooserTitle = "Share AI Summary"
+                )
+            },
             onToggleLanguage = { viewModel.toggleAiLanguage() },
             onRunOnlineAnalysis = { viewModel.runOnlineAiAnalysis() },
             onApplyFix = { alert -> handleAiFixAction(alert) },

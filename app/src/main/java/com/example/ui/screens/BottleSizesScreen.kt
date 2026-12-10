@@ -166,16 +166,12 @@ fun BottleSizesScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text("Filling Price", fontSize = 9.5.sp, color = TextSecondaryDark)
-                            Text("Rs. ${size.defaultRefillPrice.toInt()}", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = WaterNavyPrimary)
-                        }
-                        Column {
                             Text("Purchase Cost", fontSize = 9.5.sp, color = TextSecondaryDark)
                             Text("Rs. ${size.latestPurchaseRate.toInt()}", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimaryDark)
                         }
-                        Column {
-                            Text("Deposit", fontSize = 9.5.sp, color = TextSecondaryDark)
-                            Text("Rs. ${size.depositAmount.toInt()}", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = WaterAqua)
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("Category", fontSize = 9.5.sp, color = TextSecondaryDark)
+                            Text(size.categoryName.ifBlank { "Bottles" }, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = WaterNavyPrimary)
                         }
                     }
                 }

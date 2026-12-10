@@ -459,4 +459,309 @@ class HybridAiEngineTest {
             afterRestore.find { it.ruleKey == customCapexAlert.ruleKey && it.targetId == customCapexAlert.targetId }
         )
     }
+
+    @Test
+    fun testDailyCashClosingReminderRespectsExactConfiguredTime() {
+        val today = "2026-11-30"
+        val todayDel = Delivery(
+            id = "d_time_1",
+            deliveryNumber = "DEL-901",
+            customerId = "c1",
+            customerName = "Ali Mart",
+            date = today,
+            totalAmount = 2500.0,
+            paymentCollected = 2500.0,
+            status = DeliveryStatus.DELIVERED
+        )
+        val todayExp = Expense(
+            id = "e_time_1",
+            voucherNumber = "EXP-901",
+            date = today,
+            categoryId = "cat_fuel",
+            categoryName = "Fuel / Vehicle Rent",
+            description = "Delivery van fuel",
+            amount = 800.0,
+            expenseType = ExpenseType.OPEX
+        )
+        val settings9Pm = AiSettings(
+            enabled = true,
+            dailyClosingReminderHour = 21,
+            dailyClosingReminderMinute = 0
+        )
+
+        // At 8:00 PM (20:00), reminder set for 9:00 PM MUST NOT fire even with active deliveries & expenses
+        val alertsAt8Pm = OfflineAiRulesEngine.evaluateAll(
+            baseInput(
+                settings = settings9Pm,
+                deliveries = listOf(todayDel),
+                expenses = listOf(todayExp),
+                todayDateStr = today,
+                currentHourOfDay = 20,
+                currentMinuteOfHour = 0
+            )
+        )
+        assertNull(
+            "Cash closing reminder must NOT fire at 8:00 PM when configured for 9:00 PM",
+            alertsAt8Pm.find { it.ruleKey == "daily_cash_closing_reminder" }
+        )
+
+        // At 8:59 PM (20:59), still before 9:00 PM -> MUST NOT fire
+        val alertsAt859Pm = OfflineAiRulesEngine.evaluateAll(
+            baseInput(
+                settings = settings9Pm,
+                deliveries = listOf(todayDel),
+                expenses = listOf(todayExp),
+                todayDateStr = today,
+                currentHourOfDay = 20,
+                currentMinuteOfHour = 59
+            )
+        )
+        assertNull(
+            "Cash closing reminder must NOT fire at 8:59 PM when configured for 9:00 PM",
+            alertsAt859Pm.find { it.ruleKey == "daily_cash_closing_reminder" }
+        )
+
+        // At 9:00 PM (21:00), closing not submitted -> MUST fire
+        val alertsAt9Pm = OfflineAiRulesEngine.evaluateAll(
+            baseInput(
+                settings = settings9Pm,
+                deliveries = listOf(todayDel),
+                expenses = listOf(todayExp),
+                todayDateStr = today,
+                currentHourOfDay = 21,
+                currentMinuteOfHour = 0
+            )
+        )
+        val reminder9Pm = alertsAt9Pm.find { it.ruleKey == "daily_cash_closing_reminder" }
+        assertNotNull("Cash closing reminder SHOULD fire at 9:00 PM", reminder9Pm)
+        assertTrue(reminder9Pm!!.message(AiLanguage.ROMAN_URDU).contains("9:00 PM"))
+
+        // Once today's closing IS submitted -> MUST NOT fire even at 9:30 PM
+        val alertsAfterClosing = OfflineAiRulesEngine.evaluateAll(
+            baseInput(
+                settings = settings9Pm,
+                deliveries = listOf(todayDel),
+                expenses = listOf(todayExp),
+                cashClosings = listOf(CashClosing(id = "cc_today", date = today, expectedClosingCash = 1700.0, actualClosingCash = 1700.0)),
+                todayDateStr = today,
+                currentHourOfDay = 21,
+                currentMinuteOfHour = 30
+            )
+        )
+        assertNull(
+            "Cash closing reminder must NOT fire after today's closing is submitted",
+            alertsAfterClosing.find { it.ruleKey == "daily_cash_closing_reminder" }
+        )
+    }
+
+    @Test
+    fun testNoFalsePositiveCapexMonthlyOrMorningSalesDropAlerts() {
+        val today = "2026-11-30"
+        val routineVehicleMaint = Expense(
+            id = "e_vm_1",
+            voucherNumber = "EXP-910",
+            date = today,
+            categoryId = "cat_vehicle_maint",
+            categoryName = "Vehicle Maintenance",
+            description = "Vehicle oil change and brake service",
+            amount = 1500.0,
+            expenseType = ExpenseType.OPEX,
+            expenseTargetMonth = "2026-11"
+        )
+        val routineFuel = Expense(
+            id = "e_fuel_1",
+            voucherNumber = "EXP-911",
+            date = today,
+            categoryId = "cat_fuel",
+            categoryName = "Fuel / Vehicle Rent",
+            description = "Daily petrol for loader rickshaw",
+            amount = 2000.0,
+            expenseType = ExpenseType.OPEX
+        )
+        val rollingDeliveries = (23..29).map { day ->
+            Delivery(
+                id = "d_hist_$day",
+                deliveryNumber = "DEL-H$day",
+                customerId = "c1",
+                customerName = "Customer 1",
+                date = "2026-11-$day",
+                totalAmount = 10000.0
+            )
+        } + Delivery(
+            id = "d_morning_1",
+            deliveryNumber = "DEL-M1",
+            customerId = "c1",
+            customerName = "Customer 1",
+            date = today,
+            totalAmount = 1500.0
+        )
+
+        val morningAlerts = OfflineAiRulesEngine.evaluateAll(
+            baseInput(
+                settings = AiSettings(enabled = true, salesDropThresholdPercent = 20),
+                deliveries = rollingDeliveries,
+                expenses = listOf(routineVehicleMaint, routineFuel),
+                todayDateStr = today,
+                currentHourOfDay = 9,
+                currentMinuteOfHour = 30
+            )
+        )
+        assertNull(
+            "Routine vehicle maintenance must NOT be flagged as CAPEX",
+            morningAlerts.find { it.ruleKey == "capex_entered_as_opex" && it.targetId == "e_vm_1" }
+        )
+        assertNull(
+            "Routine daily fuel under Fuel / Vehicle Rent must NOT be flagged as Monthly",
+            morningAlerts.find { it.ruleKey == "monthly_posted_in_daily" && it.targetId == "e_fuel_1" }
+        )
+        assertNull(
+            "Sales drop alert must NOT fire prematurely at 9:30 AM for today",
+            morningAlerts.find { it.ruleKey == "sales_drop_vs_7day_avg" }
+        )
+    }
+
+    @Test
+    fun testDailySummaryIntentAndLiveShareableSummary() {
+        assertTrue(OfflineAiRulesEngine.isDailySummaryQuery("aaj ki summary do"))
+        assertTrue(OfflineAiRulesEngine.isDailySummaryQuery("Aj ki report share karo"))
+        assertTrue(OfflineAiRulesEngine.isDailySummaryQuery("Give me today's summary"))
+        assertFalse(OfflineAiRulesEngine.isDailySummaryQuery("how many customers have udhaar?"))
+
+        val today = "2026-11-30"
+        val settings = AiSettings(enabled = true, language = AiLanguage.ROMAN_URDU)
+        val deliveries = listOf(
+            Delivery(
+                id = "d_sum_1",
+                deliveryNumber = "DEL-701",
+                customerId = "c1",
+                customerName = "Bilal Hotel",
+                date = today,
+                items = listOf(
+                    DeliveryItem(
+                        bottleSizeId = "size_19l",
+                        bottleName = "19L Bottle",
+                        quantity = 12,
+                        emptyCollected = 10,
+                        unitPrice = 120.0,
+                        lineTotal = 1440.0
+                    )
+                ),
+                subtotal = 1440.0,
+                totalAmount = 1440.0,
+                paymentCollected = 1000.0,
+                status = DeliveryStatus.DELIVERED
+            )
+        )
+        val expenses = listOf(
+            Expense(
+                id = "e_sum_1",
+                voucherNumber = "EXP-701",
+                date = today,
+                categoryId = "cat_fuel",
+                categoryName = "Fuel / Vehicle Rent",
+                description = "Petrol",
+                amount = 400.0,
+                expenseType = ExpenseType.OPEX
+            )
+        )
+        val cashSummary = CashClosingSummary(
+            openingCash = 2000.0,
+            customerCashCollected = 1000.0,
+            cashExpenses = 400.0,
+            expectedClosingCash = 2600.0,
+            liveCashInHand = 2600.0
+        )
+
+        val summaryText = OfflineAiRulesEngine.buildDailySummaryText(
+            dateStr = today,
+            language = AiLanguage.ROMAN_URDU,
+            settings = settings,
+            deliveries = deliveries,
+            payments = emptyList(),
+            expenses = expenses,
+            customers = emptyList(),
+            cashClosings = emptyList(),
+            todayCashSummary = cashSummary,
+            pendingOrdersCount = 2,
+            alerts = emptyList(),
+            currentHourOfDay = 18,
+            currentMinuteOfHour = 30
+        )
+        assertTrue("Summary should include today's date", summaryText.contains(today))
+        assertTrue("Summary should include 12 bottles", summaryText.contains("12"))
+        assertTrue("Summary should include revenue Rs. 1440", summaryText.contains("1440"))
+        assertTrue("Summary should include expenses Rs. 400", summaryText.contains("400"))
+        assertTrue("Summary should include live cash Rs. 2600", summaryText.contains("2600"))
+
+        val reply = OfflineAiRulesEngine.answerOfflineAssistantQuery(
+            question = "aaj ki summary do",
+            dateStr = today,
+            language = AiLanguage.ROMAN_URDU,
+            settings = settings,
+            deliveries = deliveries,
+            payments = emptyList(),
+            expenses = expenses,
+            customers = emptyList(),
+            inventory = emptyList(),
+            factoryMaterials = emptyList(),
+            cashClosings = emptyList(),
+            todayCashSummary = cashSummary,
+            pendingOrdersCount = 2,
+            alerts = emptyList()
+        )
+        assertTrue(reply.contains("1440"))
+        assertTrue(reply.contains("2600"))
+    }
+
+    @Test
+    fun testMaintenanceExpenseTargetMonthAllocationInCosting() {
+        // Pay November's RO Plant Maintenance & Vehicle Maintenance on December 5th
+        val roVoucher = repository.addExpense(
+            categoryId = "cat_maint",
+            categoryName = "RO Plant Maintenance",
+            description = "RO Plant Maintenance (Nov 2026)",
+            amount = 6000.0,
+            method = PaymentMethod.CASH,
+            payee = "RO Tech",
+            notes = "Filter cleaning for Nov",
+            type = ExpenseType.OPEX,
+            expenseDate = "2026-12-05",
+            paymentSource = PaymentSource.PAY_FROM_SALE,
+            expenseTargetMonth = "2026-11"
+        )
+        val vehVoucher = repository.addExpense(
+            categoryId = "cat_vehicle_maint",
+            categoryName = "Vehicle Maintenance",
+            description = "Vehicle Maintenance (Nov 2026)",
+            amount = 3500.0,
+            method = PaymentMethod.CASH,
+            payee = "Auto Workshop",
+            notes = "Brake pad & tuning for Nov",
+            type = ExpenseType.OPEX,
+            expenseDate = "2026-12-05",
+            paymentSource = PaymentSource.PAY_FROM_SALE,
+            expenseTargetMonth = "2026-11"
+        )
+        assertTrue(roVoucher.isNotBlank())
+        assertTrue(vehVoucher.isNotBlank())
+
+        val savedRo = repository.expenses.value.first { it.voucherNumber == roVoucher }
+        assertEquals("2026-11", savedRo.expenseTargetMonth)
+        assertEquals("2026-11", savedRo.effectiveAccountingMonth)
+
+        val novSummary = repository.getMonthlyOperationalCategorySummary("2026-11")
+        val decSummary = repository.getMonthlyOperationalCategorySummary("2026-12")
+
+        val novRo = novSummary.firstOrNull { it.categoryId == "cat_maint" }
+        val novVeh = novSummary.firstOrNull { it.categoryId == "cat_vehicle_maint" }
+        assertNotNull("Expected RO Plant Maintenance category in Nov costing", novRo)
+        assertNotNull("Expected Vehicle Maintenance category in Nov costing", novVeh)
+        assertEquals(6000.0, novRo!!.actualAmount, 0.01)
+        assertEquals(3500.0, novVeh!!.actualAmount, 0.01)
+
+        val decRo = decSummary.firstOrNull { it.categoryId == "cat_maint" }
+        val decVeh = decSummary.firstOrNull { it.categoryId == "cat_vehicle_maint" }
+        assertEquals(0.0, decRo?.actualAmount ?: 0.0, 0.01)
+        assertEquals(0.0, decVeh?.actualAmount ?: 0.0, 0.01)
+    }
 }

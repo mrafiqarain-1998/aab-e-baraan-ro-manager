@@ -744,28 +744,6 @@ fun AabTopAppBar(
                             }
                         }
 
-                        if (onRefreshCloud != null) {
-                            TooltipBox(
-                                positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                                tooltip = { PlainTooltip { Text("Refresh Cloud Data") } },
-                                state = rememberTooltipState()
-                            ) {
-                                IconButton(
-                                    onClick = onRefreshCloud,
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .testTag("topbar_refresh_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Sync,
-                                        contentDescription = "Refresh Cloud Data",
-                                        tint = WaterCyanBright,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-
                         actions()
                     }
                 },

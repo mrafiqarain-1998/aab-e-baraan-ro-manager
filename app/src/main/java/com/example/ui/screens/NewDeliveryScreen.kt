@@ -206,10 +206,12 @@ fun shortBottleLabel(size: BottleSize): String {
 fun NewDeliveryScreen(
     viewModel: WaterPlantViewModel,
     preSelectedCustomer: Customer? = null,
+    preSelectedOrder: CustomerOrder? = null,
     onDeliverySaved: () -> Unit
 ) {
     val context = LocalContext.current
     val customers by viewModel.customers.collectAsState()
+    val customerOrders by viewModel.customerOrders.collectAsState()
     val bottleSizes by viewModel.bottleSizes.collectAsState()
     val inventory by viewModel.inventory.collectAsState()
     val allCustomerRates by viewModel.customerRates.collectAsState()
@@ -217,6 +219,12 @@ fun NewDeliveryScreen(
     val gestureSettings by viewModel.gestureSettings.collectAsState()
     val canEditCustomerRates = viewModel.hasPermission(AppModule.CUSTOMER_RATES, PermissionAction.EDIT)
     val canAddCustomer = viewModel.hasPermission(AppModule.CUSTOMERS, PermissionAction.ADD)
+
+    val openOrders = remember(customerOrders) {
+        customerOrders
+            .filter { it.isOpen() }
+            .sortedWith(compareBy<CustomerOrder> { it.deliveryDate }.thenByDescending { it.createdAt })
+    }
 
     val selectableOptions = remember(bottleSizes, inventory) {
         buildDeliverySelectableOptions(bottleSizes, inventory)
@@ -228,6 +236,8 @@ fun NewDeliveryScreen(
     var showDatePicker by remember { mutableStateOf(false) }
 
     var selectedCustomer by remember { mutableStateOf(preSelectedCustomer) }
+    var linkedOrder by remember { mutableStateOf<CustomerOrder?>(null) }
+    var showSelectOrderDialog by remember { mutableStateOf(false) }
     var customerDropdownExpanded by remember { mutableStateOf(false) }
     var customerFilterText by remember { mutableStateOf("") }
     var showQuickAddCustomerDialog by remember { mutableStateOf(false) }
@@ -288,6 +298,82 @@ fun NewDeliveryScreen(
             deliveredQtyText = "0",
             emptyCollectedText = "0"
         )
+    }
+
+    fun applyOrderToDeliveryForm(order: CustomerOrder) {
+        linkedOrder = order
+        val matchedCustomer = customers.firstOrNull { it.id == order.customerId }
+        if (matchedCustomer != null) {
+            selectedCustomer = matchedCustomer
+        }
+        val effectiveDate = order.deliveryDate.ifBlank { todayStr }
+        deliveryDate = effectiveDate
+        val remainingOrderItems = order.items.filter { it.remainingQty() > 0 }
+        val builtLines = remainingOrderItems.mapNotNull { orderItem ->
+            val remQty = orderItem.remainingQty()
+            if (remQty <= 0) return@mapNotNull null
+            val opt = selectableOptions.firstOrNull { o ->
+                (orderItem.rateKey.isNotBlank() && o.rateKey == orderItem.rateKey) ||
+                    (orderItem.variantId.isNotBlank() && o.variantId == orderItem.variantId) ||
+                    (orderItem.variantId.isBlank() && o.bottleSizeId == orderItem.bottleSizeId && o.variantId.isBlank())
+            } ?: selectableOptions.firstOrNull { it.bottleSizeId == orderItem.bottleSizeId }
+
+            if (opt != null) {
+                val unitRate = if (matchedCustomer != null) {
+                    viewModel.getCustomerRateForDate(matchedCustomer.id, opt.rateKey, effectiveDate)
+                } else {
+                    opt.stdRefillPrice
+                }
+                DeliveryLineState(
+                    bottleSizeId = opt.bottleSizeId,
+                    variantId = opt.variantId,
+                    packSize = opt.packSize,
+                    rateKey = opt.rateKey,
+                    bottleName = opt.displayName,
+                    shortName = opt.shortName,
+                    isReturnable = opt.isReturnable,
+                    unitPrice = unitRate,
+                    deliveredQtyText = remQty.toString(),
+                    emptyCollectedText = if (opt.isReturnable) remQty.toString() else "0"
+                )
+            } else {
+                val sizeObj = bottleSizes.firstOrNull { it.id == orderItem.bottleSizeId }
+                val isRet = sizeObj?.let {
+                    it.usageType == BottleUsageType.MULTIPLE_TIME ||
+                        (it.usageType == BottleUsageType.CUSTOM && it.isReturnableBottle)
+                } ?: (orderItem.bottleSizeId in listOf("size_19l", "size_12l"))
+                val rk = orderItem.rateKey.ifBlank { orderItem.variantId.ifBlank { orderItem.bottleSizeId } }
+                val unitRate = if (matchedCustomer != null) {
+                    viewModel.getCustomerRateForDate(matchedCustomer.id, rk, effectiveDate)
+                } else {
+                    sizeObj?.defaultRefillPrice ?: 0.0
+                }
+                DeliveryLineState(
+                    bottleSizeId = orderItem.bottleSizeId,
+                    variantId = orderItem.variantId,
+                    packSize = orderItem.packSize.coerceAtLeast(1),
+                    rateKey = rk,
+                    bottleName = orderItem.bottleName,
+                    shortName = orderItem.bottleName,
+                    isReturnable = isRet,
+                    unitPrice = unitRate,
+                    deliveredQtyText = remQty.toString(),
+                    emptyCollectedText = if (isRet) remQty.toString() else "0"
+                )
+            }
+        }
+        deliveryLines = builtLines
+        if (order.deliveryInstruction.isNotBlank()) {
+            notes = order.deliveryInstruction
+        }
+        currentStep = 1
+    }
+
+    LaunchedEffect(preSelectedOrder?.id, customers.size, selectableOptions.size) {
+        val targetOrder = preSelectedOrder ?: return@LaunchedEffect
+        if (linkedOrder?.id != targetOrder.id && customers.isNotEmpty()) {
+            applyOrderToDeliveryForm(targetOrder)
+        }
     }
 
     LazyColumn(
@@ -387,31 +473,119 @@ fun NewDeliveryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Select Customer (گاہک منتخب کریں)",
+                                text = "Select Customer",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = WaterNavyPrimary,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                modifier = Modifier.weight(1f)
                             )
 
-                            if (canAddCustomer) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = WaterSkyLight,
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Order Delivery button (gated by CUSTOMER_ORDERS.VIEW permission)
+                                if (viewModel.hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.VIEW)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (linkedOrder != null) Color(0xFF0D9488) else Color(0xFFCCFBF1),
+                                        modifier = Modifier
+                                            .height(26.dp)
+                                            .clickable { showSelectOrderDialog = true }
+                                            .testTag("new_delivery_order_delivery_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.AssignmentTurnedIn,
+                                                contentDescription = "Order Delivery",
+                                                tint = if (linkedOrder != null) Color.White else Color(0xFF0F766E),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = if (openOrders.isNotEmpty()) "Order (${openOrders.size})" else "Order Delivery",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (linkedOrder != null) Color.White else Color(0xFF0F766E),
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (canAddCustomer) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = WaterSkyLight,
+                                        modifier = Modifier
+                                            .height(26.dp)
+                                            .clickable { showQuickAddCustomerDialog = true }
+                                            .testTag("new_delivery_add_customer_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.PersonAdd, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(13.dp))
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text("+ Add", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary, maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Linked Order indicator banner (shows auto-filled order; user can still edit any bottle qty manually)
+                        linkedOrder?.let { activeOrd ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFFF0FDFA),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF0D9488).copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("linked_order_banner")
+                            ) {
+                                Row(
                                     modifier = Modifier
-                                        .height(26.dp)
-                                        .clickable { showQuickAddCustomerDialog = true }
-                                        .testTag("new_delivery_add_customer_btn")
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(Icons.Default.PersonAdd, contentDescription = null, tint = WaterNavyPrimary, modifier = Modifier.size(13.dp))
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text("+ Add", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = WaterNavyPrimary, maxLines = 1, softWrap = false)
+                                        Icon(
+                                            Icons.Default.AssignmentTurnedIn,
+                                            contentDescription = null,
+                                            tint = Color(0xFF0F766E),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "${activeOrd.orderNumber} auto-filled • Qty editable below",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF0F766E),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Unlink Order",
+                                        tint = TextSecondaryDark,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clickable { linkedOrder = null }
+                                    )
                                 }
                             }
                         }
@@ -573,6 +747,9 @@ fun NewDeliveryScreen(
                                                             .fillMaxWidth()
                                                             .clickable {
                                                                 keyboardController?.hide()
+                                                                if (linkedOrder != null && linkedOrder?.customerId != cust.id) {
+                                                                    linkedOrder = null
+                                                                }
                                                                 selectedCustomer = cust
                                                                 deliveryLines = emptyList()
                                                                 customerFilterText = ""
@@ -1368,7 +1545,9 @@ fun NewDeliveryScreen(
                                         immediatePaymentAmount = paidAmount,
                                         paymentMethod = paymentMethod,
                                         deliveryDate = deliveryDate,
-                                        discount = discountVal
+                                        discount = discountVal,
+                                        linkedOrderId = linkedOrder?.id.orEmpty(),
+                                        linkedOrderNumber = linkedOrder?.orderNumber.orEmpty()
                                     )
                                     onDeliverySaved()
                                 } else {
@@ -1446,10 +1625,22 @@ fun NewDeliveryScreen(
                         viewModel.setCustomerPrice(id, "size_19l", agreedRate)
                     }
                     selectedCustomer = newCust.copy(id = id)
+                    linkedOrder = null
                     deliveryLines = emptyList()
                 }
                 showQuickAddCustomerDialog = false
             }
+        )
+    }
+
+    if (showSelectOrderDialog) {
+        SelectOrderForDeliveryDialog(
+            openOrders = openOrders,
+            onSelectOrder = { order ->
+                showSelectOrderDialog = false
+                applyOrderToDeliveryForm(order)
+            },
+            onDismiss = { showSelectOrderDialog = false }
         )
     }
 

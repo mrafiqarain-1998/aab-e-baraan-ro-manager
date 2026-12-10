@@ -207,6 +207,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
     private val _deliveries = MutableStateFlow<List<Delivery>>(SampleData.initialDeliveries)
     val deliveries: StateFlow<List<Delivery>> = _deliveries.asStateFlow()
 
+    private val _customerOrders = MutableStateFlow<List<CustomerOrder>>(emptyList())
+    val customerOrders: StateFlow<List<CustomerOrder>> = _customerOrders.asStateFlow()
+
     private val _invoices = MutableStateFlow<List<Invoice>>(SampleData.initialInvoices)
     val invoices: StateFlow<List<Invoice>> = _invoices.asStateFlow()
 
@@ -730,37 +733,72 @@ class WaterPlantRepository private constructor(private val context: Context) {
         } ?: return null
 
         val key = "$collection|$docId"
-        val currentEmail = user.email?.trim()?.lowercase().orEmpty()
         val resolvedOwnerId = docOwnerIds[key]?.takeIf { it.isNotBlank() }
             ?: plantOwnerUid?.takeIf { it.isNotBlank() }
             ?: user.uid
-
-        val existingUids = docMemberUids[key] ?: emptyList()
-        val memberUids = (listOf(resolvedOwnerId, user.uid) + existingUids)
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-
-        val staffEmails = _userAccounts.value
-            .mapNotNull { it.googleEmail.trim().lowercase().takeIf { e -> e.isNotBlank() } }
-        val existingEmails = docMemberEmails[key] ?: emptyList()
-        val memberEmails = (primaryAdminEmails +
-            listOfNotNull(currentEmail.takeIf { it.isNotBlank() }) +
-            staffEmails +
-            existingEmails)
-            .map { it.trim().lowercase() }
-            .filter { it.isNotBlank() }
-            .distinct()
 
         val plantId = (targetPlantOverride ?: _activePlantId.value).ifBlank { PermissionDefaults.DEFAULT_PLANT_ID }
         return RtdbSyncHelper.toRtdbPayload(
             data = data,
             ownerId = resolvedOwnerId,
-            memberUids = memberUids,
-            memberEmails = memberEmails,
             plantId = plantId,
             lastModifiedByUid = user.uid
         )
+    }
+
+    /**
+     * Publishes a tiny (~180 byte) alert summary into `plantData/$plantId/recentAlerts`
+     * so background notifications (TransactionNotificationWorker) download only ~5 KB instead of
+     * entire collections — saving >99% of monthly Firebase Spark Free-Tier bandwidth.
+     */
+    private fun publishRecentAlert(
+        type: String,
+        recordId: String,
+        title: String,
+        body: String,
+        createdByUid: String,
+        createdByName: String,
+        createdAt: Long
+    ) {
+        val db = rtdb ?: return
+        if (!isFirebaseSignedIn() || recordId.isBlank()) return
+        val plantId = _activePlantId.value.ifBlank { PermissionDefaults.DEFAULT_PLANT_ID }
+        val alertKey = RtdbSyncHelper.sanitizeKey("${type}_$recordId")
+        val payload = linkedMapOf<String, Any?>(
+            "type" to type,
+            "recordId" to recordId,
+            "title" to title.take(100),
+            "body" to body.take(180),
+            "createdByUid" to createdByUid,
+            "createdByName" to createdByName.take(60),
+            "createdAt" to createdAt,
+            "updatedAtMillis" to createdAt
+        )
+        scope.launch {
+            try {
+                val alertsRef = rtdbCollectionRef(db, "recentAlerts", plantId)
+                alertsRef.child(alertKey).setValue(payload).await()
+                // Keep only the latest 25 lightweight alert summaries in RTDB (zero business data touched)
+                val snap = alertsRef.get().await()
+                if (snap.childrenCount > com.example.util.SparkStorageOptimizer.MAX_RECENT_ALERTS_TO_KEEP) {
+                    val entries = snap.children.mapNotNull { ch ->
+                        val k = ch.key ?: return@mapNotNull null
+                        val ts = (ch.child("createdAt").value as? Number)?.toLong()
+                            ?: RtdbSyncHelper.extractUpdatedAtMillis(ch)
+                        k to ts
+                    }
+                    val toRemove = com.example.util.SparkStorageOptimizer.selectRecentAlertKeysToPrune(entries)
+                    toRemove.forEach { oldKey ->
+                        try {
+                            alertsRef.child(oldKey).removeValue().await()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("WaterPlantRepo", "Lightweight alert feed publish skipped: ${e.message}")
+            }
+        }
     }
 
     init {
@@ -1490,7 +1528,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
     }
 
     fun createUserAccount(account: UserAccount): String {
-        if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)) return ""
+        if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.ADD) &&
+            !hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)
+        ) return ""
         val caller = _currentUser.value
         val callerIsAdmin = caller.isSuperAdmin || caller.role == UserRole.ADMIN
         val cleanUser = normalizeUsername(account.username)
@@ -1582,7 +1622,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
     }
 
     fun updateUserAccount(account: UserAccount) {
-        if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)) return
+        if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.EDIT) &&
+            !hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)
+        ) return
         val caller = _currentUser.value
         val callerIsAdmin = caller.isSuperAdmin || caller.role == UserRole.ADMIN
         val existing = _userAccounts.value.find { it.id == account.id || it.uid == account.id }
@@ -1726,8 +1768,10 @@ class WaterPlantRepository private constructor(private val context: Context) {
     }
 
     fun deleteUserAccount(id: String): Pair<Boolean, String> {
-        if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)) {
-            return Pair(false, "Only Admin can delete staff accounts.")
+        if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.DELETE) &&
+            !hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.MANAGE)
+        ) {
+            return Pair(false, "You do not have permission to delete user accounts.")
         }
         val target = _userAccounts.value.find { it.id == id || it.uid == id }
             ?: return Pair(false, "Staff account not found.")
@@ -2149,6 +2193,17 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
             syncDocument("customers", newId, newCust)
             syncDocument("customerBottleAllocations", alloc.id, alloc)
+            val areaPart = if (newCust.area.isNotBlank()) " • ${newCust.area}" else ""
+            val byLabel = if (newCust.createdBy.isNotBlank()) " • By ${newCust.createdBy}" else ""
+            publishRecentAlert(
+                type = "customer",
+                recordId = newId,
+                title = "New Customer Added",
+                body = "${newCust.name}$areaPart$byLabel",
+                createdByUid = newCust.createdByUid,
+                createdByName = newCust.createdBy,
+                createdAt = newCust.createdAt
+            )
             appendAuditLog(AuditActionType.CREATE, AppModule.CUSTOMERS, newId, newCust.name, updatedValue = "Area: ${newCust.area}, Phone: ${newCust.phone}")
 
             addNotification("New Customer Added", "${newCust.name} (${newCust.area}) registered.", NotificationSeverity.SUCCESS)
@@ -2872,6 +2927,220 @@ class WaterPlantRepository private constructor(private val context: Context) {
         addNotification("Stock Added", "Added $count new ${size.name} to plant stock.", NotificationSeverity.SUCCESS)
     }
 
+    // Customer Orders (Scheduled / Pending / Half Delivered)
+    fun nextCustomerOrderNumber(): String {
+        val maxNum = _customerOrders.value.mapNotNull { order ->
+            Regex("(\\d+)$").find(order.orderNumber)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }.maxOrNull() ?: 1000
+        return "ORD-${maxNum + 1}"
+    }
+
+    fun addCustomerOrder(
+        customerId: String,
+        deliveryDate: String,
+        items: List<CustomerOrderItem>,
+        deliveryInstruction: String,
+        explicitOrderNumber: String = ""
+    ): Pair<Boolean, String> {
+        if (!hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.ADD)) {
+            return false to "Your account does not have permission to create orders"
+        }
+        val cleanItems = items.filter { it.orderedQty > 0 }
+        if (cleanItems.isEmpty()) return false to "Please add at least one bottle size with quantity > 0"
+        val customer = getCustomerById(customerId) ?: return false to "Please select a valid customer"
+        val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        val effectiveDate = deliveryDate.trim().ifBlank { todayStr }
+
+        synchronized(mutationLock) {
+            val orderId = nextRecordId("ord")
+            val orderNum = explicitOrderNumber.trim().ifBlank { nextCustomerOrderNumber() }
+            val now = System.currentTimeMillis()
+            val newOrder = CustomerOrder(
+                id = orderId,
+                orderNumber = orderNum,
+                customerId = customer.id,
+                customerName = customer.name,
+                customerPhone = customer.phone,
+                customerArea = customer.area,
+                customerAddress = customer.address,
+                deliveryDate = effectiveDate,
+                items = cleanItems.map { it.copy(deliveredQty = 0) },
+                deliveryInstruction = deliveryInstruction.trim(),
+                status = CustomerOrderStatus.PENDING,
+                linkedDeliveryIds = emptyList(),
+                createdBy = _currentUser.value.name,
+                createdAt = now,
+                updatedAt = now
+            )
+            _customerOrders.value = listOf(newOrder) + _customerOrders.value
+            storage.saveCustomerOrders(_customerOrders.value)
+            syncDocument("customerOrders", orderId, newOrder)
+            appendAuditLog(
+                action = AuditActionType.CREATE,
+                module = AppModule.DELIVERIES,
+                recordId = orderId,
+                recordLabel = "Order $orderNum • ${customer.name}",
+                updatedValue = "Qty: ${newOrder.totalOrderedQty()}, Date: $effectiveDate"
+            )
+            return true to "Order $orderNum saved!"
+        }
+    }
+
+    fun updateCustomerOrder(
+        orderId: String,
+        customerId: String,
+        deliveryDate: String,
+        items: List<CustomerOrderItem>,
+        deliveryInstruction: String
+    ): Pair<Boolean, String> {
+        if (!hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.EDIT)) {
+            return false to "You do not have permission to edit orders"
+        }
+        val cleanItems = items.filter { it.orderedQty > 0 }
+        if (cleanItems.isEmpty()) return false to "Add at least one bottle size with quantity > 0"
+        val customer = getCustomerById(customerId) ?: return false to "Please select a valid customer"
+
+        synchronized(mutationLock) {
+            val existing = _customerOrders.value.find { it.id == orderId }
+                ?: return false to "Order not found"
+            val updatedItems = cleanItems.map { item ->
+                val prev = existing.items.firstOrNull {
+                    (it.rateKey.isNotBlank() && it.rateKey == item.rateKey) ||
+                        (it.bottleSizeId == item.bottleSizeId && it.variantId == item.variantId)
+                }
+                val preservedDelivered = (prev?.deliveredQty ?: item.deliveredQty).coerceIn(0, item.orderedQty)
+                item.copy(deliveredQty = preservedDelivered)
+            }
+            val newStatus = when {
+                existing.status == CustomerOrderStatus.CANCELLED -> CustomerOrderStatus.CANCELLED
+                updatedItems.all { it.deliveredQty >= it.orderedQty } -> CustomerOrderStatus.COMPLETED
+                updatedItems.any { it.deliveredQty > 0 } -> CustomerOrderStatus.PARTIAL
+                else -> CustomerOrderStatus.PENDING
+            }
+            val updated = existing.copy(
+                customerId = customer.id,
+                customerName = customer.name,
+                customerPhone = customer.phone,
+                customerArea = customer.area,
+                customerAddress = customer.address,
+                deliveryDate = deliveryDate.trim().ifBlank { existing.deliveryDate },
+                items = updatedItems,
+                deliveryInstruction = deliveryInstruction.trim(),
+                status = newStatus,
+                updatedAt = System.currentTimeMillis()
+            )
+            _customerOrders.value = _customerOrders.value.map { if (it.id == orderId) updated else it }
+            storage.saveCustomerOrders(_customerOrders.value)
+            syncDocument("customerOrders", orderId, updated)
+            appendAuditLog(
+                action = AuditActionType.UPDATE,
+                module = AppModule.DELIVERIES,
+                recordId = orderId,
+                recordLabel = "Order ${updated.orderNumber} • ${customer.name}",
+                updatedValue = "Date: ${updated.deliveryDate}, Qty: ${updated.totalOrderedQty()}"
+            )
+            return true to "Order ${updated.orderNumber} updated!"
+        }
+    }
+
+    fun rescheduleCustomerOrder(orderId: String, newDate: String): Pair<Boolean, String> {
+        if (!hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.EDIT)) {
+            return false to "You do not have permission to reschedule orders"
+        }
+        val cleanDate = newDate.trim()
+        if (cleanDate.isBlank()) return false to "Select a valid date"
+        synchronized(mutationLock) {
+            val existing = _customerOrders.value.find { it.id == orderId }
+                ?: return false to "Order not found"
+            val updated = existing.copy(
+                deliveryDate = cleanDate,
+                updatedAt = System.currentTimeMillis()
+            )
+            _customerOrders.value = _customerOrders.value.map { if (it.id == orderId) updated else it }
+            storage.saveCustomerOrders(_customerOrders.value)
+            syncDocument("customerOrders", orderId, updated)
+            appendAuditLog(
+                action = AuditActionType.UPDATE,
+                module = AppModule.DELIVERIES,
+                recordId = orderId,
+                recordLabel = "Order ${updated.orderNumber} Rescheduled",
+                previousValue = existing.deliveryDate,
+                updatedValue = cleanDate
+            )
+            return true to "Order ${updated.orderNumber} rescheduled to $cleanDate"
+        }
+    }
+
+    fun cancelCustomerOrder(orderId: String): Pair<Boolean, String> {
+        if (!hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.DELETE)) {
+            return false to "You do not have permission to cancel orders"
+        }
+        synchronized(mutationLock) {
+            val existing = _customerOrders.value.find { it.id == orderId }
+                ?: return false to "Order not found"
+            val updated = existing.copy(
+                status = CustomerOrderStatus.CANCELLED,
+                updatedAt = System.currentTimeMillis()
+            )
+            _customerOrders.value = _customerOrders.value.map { if (it.id == orderId) updated else it }
+            storage.saveCustomerOrders(_customerOrders.value)
+            syncDocument("customerOrders", orderId, updated)
+            appendAuditLog(
+                action = AuditActionType.DELETE,
+                module = AppModule.DELIVERIES,
+                recordId = orderId,
+                recordLabel = "Order ${updated.orderNumber} Cancelled",
+                previousValue = existing.status.name,
+                updatedValue = CustomerOrderStatus.CANCELLED.name
+            )
+            return true to "Order ${updated.orderNumber} cancelled"
+        }
+    }
+
+    private fun applyDeliveryToCustomerOrderLocked(
+        orderId: String,
+        deliveryId: String,
+        deliveredItems: List<DeliveryItem>
+    ) {
+        if (orderId.isBlank()) return
+        val existing = _customerOrders.value.find { it.id == orderId } ?: return
+        if (existing.status == CustomerOrderStatus.CANCELLED) return
+
+        val deliveredByKey = mutableMapOf<String, Int>()
+        val deliveredBySize = mutableMapOf<String, Int>()
+        deliveredItems.forEach { dItem ->
+            val key = dItem.variantId.ifBlank { dItem.bottleSizeId }
+            deliveredByKey[key] = (deliveredByKey[key] ?: 0) + dItem.quantity
+            deliveredBySize[dItem.bottleSizeId] = (deliveredBySize[dItem.bottleSizeId] ?: 0) + dItem.quantity
+        }
+
+        val updatedItems = existing.items.map { oItem ->
+            val key = oItem.rateKey.ifBlank { oItem.variantId.ifBlank { oItem.bottleSizeId } }
+            val matchedQty = deliveredByKey[key]
+                ?: if (oItem.variantId.isBlank()) deliveredBySize[oItem.bottleSizeId] ?: 0 else 0
+            val newDelivered = (oItem.deliveredQty + matchedQty).coerceAtLeast(0)
+            oItem.copy(deliveredQty = newDelivered)
+        }
+
+        val allComplete = updatedItems.isNotEmpty() && updatedItems.all { it.deliveredQty >= it.orderedQty }
+        val anyDelivered = updatedItems.any { it.deliveredQty > 0 } || deliveredItems.sumOf { it.quantity } > 0
+        val newStatus = when {
+            allComplete -> CustomerOrderStatus.COMPLETED
+            anyDelivered -> CustomerOrderStatus.PARTIAL
+            else -> existing.status
+        }
+
+        val updatedOrder = existing.copy(
+            items = updatedItems,
+            status = newStatus,
+            linkedDeliveryIds = (existing.linkedDeliveryIds + deliveryId).distinct(),
+            updatedAt = System.currentTimeMillis()
+        )
+        _customerOrders.value = _customerOrders.value.map { if (it.id == orderId) updatedOrder else it }
+        storage.saveCustomerOrders(_customerOrders.value)
+        syncDocument("customerOrders", orderId, updatedOrder)
+    }
+
     // Deliveries
     fun recordDelivery(
         customerId: String,
@@ -2883,7 +3152,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
         paymentMethod: PaymentMethod = PaymentMethod.CASH,
         deliveryDate: String? = null,
         discount: Double = 0.0,
-        allowDuplicate: Boolean = false
+        allowDuplicate: Boolean = false,
+        linkedOrderId: String = "",
+        linkedOrderNumber: String = ""
     ): String {
         return recordDeliveryGuarded(
             customerId = customerId,
@@ -2895,7 +3166,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
             paymentMethod = paymentMethod,
             deliveryDate = deliveryDate,
             discount = discount,
-            allowDuplicate = allowDuplicate
+            allowDuplicate = allowDuplicate,
+            linkedOrderId = linkedOrderId,
+            linkedOrderNumber = linkedOrderNumber
         ).first
     }
 
@@ -2915,7 +3188,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
         paymentMethod: PaymentMethod = PaymentMethod.CASH,
         deliveryDate: String? = null,
         discount: Double = 0.0,
-        allowDuplicate: Boolean = false
+        allowDuplicate: Boolean = false,
+        linkedOrderId: String = "",
+        linkedOrderNumber: String = ""
     ): Pair<String, Boolean> {
         if (!hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)) {
             val msg = if (_currentUser.value.role == UserRole.VIEW_ONLY) {
@@ -3012,10 +3287,15 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 invoiceId = invId,
                 createdBy = _currentUser.value.name,
                 createdByUid = _currentUser.value.id.ifBlank { _currentUser.value.uid },
-                viewedBy = listOfNotNull(buildCurrentUserViewEntry())
+                viewedBy = listOfNotNull(buildCurrentUserViewEntry()),
+                linkedOrderId = linkedOrderId,
+                linkedOrderNumber = linkedOrderNumber
             )
             _deliveries.value = listOf(delivery) + _deliveries.value
             markRecordSeen("delivery", delId)
+            if (linkedOrderId.isNotBlank()) {
+                applyDeliveryToCustomerOrderLocked(linkedOrderId, delId, sanitizedItems)
+            }
 
             // 1. Generate Invoice
             val invoicePaid = kotlin.math.min(immediatePaymentAmount, totalAmount)
@@ -3175,6 +3455,17 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
             syncDocument("deliveries", delId, delivery)
             syncDocument("invoices", invId, invoice)
+            val delActor = delivery.createdBy.ifBlank { delivery.staffName }
+            val delByLabel = if (delActor.isNotBlank()) " • By $delActor" else ""
+            publishRecentAlert(
+                type = "delivery",
+                recordId = delId,
+                title = "New Delivery • ${customer.name}",
+                body = "Rs. ${totalAmount.toInt()} ($fullCount bottles)$delByLabel",
+                createdByUid = delivery.createdByUid,
+                createdByName = delActor,
+                createdAt = delivery.createdAt
+            )
             appendAuditLog(AuditActionType.CREATE, AppModule.DELIVERIES, delId, "$delNumber • ${customer.name}", updatedValue = "Total Rs. ${totalAmount.toInt()}, Paid Rs. ${immediatePaymentAmount.toInt()}")
 
             addNotification(
@@ -3402,6 +3693,16 @@ class WaterPlantRepository private constructor(private val context: Context) {
             storage.saveDeliveries(_deliveries.value) // Persist updated delivery paid status!
 
             syncDocument("payments", paymentId, payment)
+            val payByLabel = if (payment.receivedBy.isNotBlank()) " • By ${payment.receivedBy}" else ""
+            publishRecentAlert(
+                type = "payment",
+                recordId = paymentId,
+                title = "Payment Received • ${payment.customerName}",
+                body = "Rs. ${payment.amount.toInt()} (${payment.paymentMethod.label})$payByLabel",
+                createdByUid = payment.createdByUid,
+                createdByName = payment.receivedBy,
+                createdAt = payment.createdAt
+            )
             _deliveries.value.filter { it.id in touchedDeliveryIds }.forEach { del ->
                 syncDocument("deliveries", del.id, del)
             }
@@ -3540,11 +3841,46 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val now = System.currentTimeMillis()
 
         synchronized(mutationLock) {
+            val recordLastEditedAt = getRecordLastEditedAtLocked(normType, recordId)
             val existingReceipt = _transactionViews.value.find { it.id == receiptId }
+            // Lock the 1st-view timestamp! Never overwrite it unless the record was edited AFTER that view.
             if (existingReceipt != null &&
-                (now - existingReceipt.viewedAt) < 20_000L &&
-                existingReceipt.userName == displayName
+                existingReceipt.viewedAt > 0L &&
+                (recordLastEditedAt <= 0L || existingReceipt.viewedAt >= recordLastEditedAt)
             ) {
+                return
+            }
+
+            // Also check embedded viewedBy cache in case the user already saw this version on another device
+            val embeddedEntries = when (normType) {
+                "delivery" -> _deliveries.value.find { it.id == recordId }?.viewedBy.orEmpty()
+                "expense" -> _expenses.value.find { it.id == recordId }?.viewedBy.orEmpty()
+                "payment" -> _payments.value.find { it.id == recordId }?.viewedBy.orEmpty()
+                else -> emptyList()
+            }
+            val alreadySeenEmbedded = embeddedEntries.firstOrNull { entry ->
+                val entryAcc = resolveCanonicalUserAccount(entry.userId, entry.userName)
+                val entryCanonicalId = entryAcc?.id?.takeIf { it.isNotBlank() }
+                    ?: entryAcc?.uid?.takeIf { it.isNotBlank() }
+                    ?: entry.userId.trim()
+                entryCanonicalId.equals(uid, ignoreCase = true) &&
+                    entry.viewedAt > 0L &&
+                    (recordLastEditedAt <= 0L || entry.viewedAt >= recordLastEditedAt)
+            }
+            if (alreadySeenEmbedded != null) {
+                // Persist the original 1st-view timestamp as a receipt if missing, without changing its time
+                val preservedReceipt = TransactionViewReceipt(
+                    id = receiptId,
+                    recordType = normType,
+                    recordId = recordId,
+                    userId = uid,
+                    userName = displayName,
+                    userRole = roleName,
+                    viewedAt = alreadySeenEmbedded.viewedAt
+                )
+                val updatedViews = _transactionViews.value.filterNot { it.id == receiptId } + preservedReceipt
+                _transactionViews.value = updatedViews
+                storage.saveTransactionViews(updatedViews)
                 return
             }
 
@@ -3574,7 +3910,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 "delivery" -> {
                     val existing = _deliveries.value.find { it.id == recordId }
                     if (existing != null) {
-                        val merged = mergeViewEntries(existing.viewedBy, listOf(newEntry))
+                        val merged = mergeViewEntries(existing.viewedBy, listOf(newEntry), minValidTimestamp = existing.lastEditedAt)
                         val updatedDel = existing.copy(viewedBy = merged)
                         _deliveries.value = _deliveries.value.map { if (it.id == recordId) updatedDel else it }
                         storage.saveDeliveries(_deliveries.value)
@@ -3583,7 +3919,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 "expense" -> {
                     val existing = _expenses.value.find { it.id == recordId }
                     if (existing != null) {
-                        val merged = mergeViewEntries(existing.viewedBy, listOf(newEntry))
+                        val merged = mergeViewEntries(existing.viewedBy, listOf(newEntry), minValidTimestamp = existing.lastEditedAt)
                         val updatedExp = existing.copy(viewedBy = merged)
                         _expenses.value = _expenses.value.map { if (it.id == recordId) updatedExp else it }
                         storage.saveExpenses(_expenses.value)
@@ -3592,7 +3928,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 "payment" -> {
                     val existing = _payments.value.find { it.id == recordId }
                     if (existing != null) {
-                        val merged = mergeViewEntries(existing.viewedBy, listOf(newEntry))
+                        val merged = mergeViewEntries(existing.viewedBy, listOf(newEntry), minValidTimestamp = existing.lastEditedAt)
                         val updatedPay = existing.copy(viewedBy = merged)
                         _payments.value = _payments.value.map { if (it.id == recordId) updatedPay else it }
                         storage.savePayments(_payments.value)
@@ -3602,12 +3938,70 @@ class WaterPlantRepository private constructor(private val context: Context) {
         }
     }
 
+    private fun getRecordLastEditedAtLocked(normType: String, recordId: String): Long {
+        return when (normType) {
+            "delivery" -> _deliveries.value.find { it.id == recordId }?.lastEditedAt ?: 0L
+            "expense" -> _expenses.value.find { it.id == recordId }?.lastEditedAt ?: 0L
+            "payment" -> _payments.value.find { it.id == recordId }?.lastEditedAt ?: 0L
+            else -> 0L
+        }
+    }
+
+    /**
+     * Called whenever a Delivery, Expense, or Payment is edited at [editedAt].
+     * Clears pre-edit local view receipts for that record and records ONLY the editor's view at [editedAt],
+     * so all other users appear as Unseen until they view the newly edited version.
+     */
+    private fun resetTransactionViewsOnEditLocked(type: String, recordId: String, editedAt: Long) {
+        val normType = type.trim().lowercase(Locale.ENGLISH)
+        val user = _currentUser.value
+        val matchedAcc = resolveCanonicalUserAccount(user.id.ifBlank { user.uid }, user.name.ifBlank { user.username })
+        val uid = matchedAcc?.id?.takeIf { it.isNotBlank() }
+            ?: matchedAcc?.uid?.takeIf { it.isNotBlank() }
+            ?: user.id.ifBlank { user.uid }.ifBlank { user.username }.trim()
+        val displayName = user.name.ifBlank { matchedAcc?.name.orEmpty() }.ifBlank { user.username }.ifBlank { "User" }.trim()
+        val roleName = user.role.displayName
+
+        val pruned = _transactionViews.value.filterNot {
+            it.recordType.equals(normType, ignoreCase = true) && it.recordId == recordId && it.viewedAt < editedAt
+        }
+        val editorReceipt = if (uid.isNotBlank()) {
+            val safeUid = RtdbSyncHelper.sanitizeKey(uid.lowercase(Locale.ENGLISH))
+            val safeRecId = RtdbSyncHelper.sanitizeKey(recordId)
+            val receiptId = "${normType}_${safeRecId}__${safeUid}"
+            TransactionViewReceipt(
+                id = receiptId,
+                recordType = normType,
+                recordId = recordId,
+                userId = uid,
+                userName = displayName,
+                userRole = roleName,
+                viewedAt = editedAt
+            )
+        } else null
+
+        val updatedViews = if (editorReceipt != null) {
+            pruned.filterNot { it.id == editorReceipt.id } + editorReceipt
+        } else {
+            pruned
+        }
+        _transactionViews.value = updatedViews
+        storage.saveTransactionViews(updatedViews)
+        if (editorReceipt != null) {
+            syncDocument("transactionViews", editorReceipt.id, editorReceipt)
+        }
+    }
+
     private fun mergeViewEntries(
         first: List<RecordViewEntry>,
-        second: List<RecordViewEntry>
+        second: List<RecordViewEntry>,
+        minValidTimestamp: Long = 0L
     ): List<RecordViewEntry> {
         val byKey = linkedMapOf<String, RecordViewEntry>()
         (first + second).forEach { entry ->
+            if (minValidTimestamp > 0L && entry.viewedAt < minValidTimestamp) {
+                return@forEach
+            }
             val matchedAcc = resolveCanonicalUserAccount(entry.userId, entry.userName)
             val canonicalId = matchedAcc?.id?.takeIf { it.isNotBlank() }
                 ?: matchedAcc?.uid?.takeIf { it.isNotBlank() }
@@ -3624,7 +4018,10 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 userRole = canonicalRole
             )
             val existing = byKey[key]
-            if (existing == null || normalizedEntry.viewedAt >= existing.viewedAt) {
+            // Preserve the EARLIEST valid 1st-view timestamp for each user!
+            if (existing == null ||
+                (normalizedEntry.viewedAt > 0L && (existing.viewedAt <= 0L || normalizedEntry.viewedAt < existing.viewedAt))
+            ) {
                 byKey[key] = normalizedEntry.copy(
                     userRole = normalizedEntry.userRole.ifBlank { existing?.userRole.orEmpty() },
                     userName = normalizedEntry.userName.ifBlank { existing?.userName.orEmpty() }
@@ -3643,6 +4040,18 @@ class WaterPlantRepository private constructor(private val context: Context) {
         return when (normType) {
             "delivery" -> {
                 val del = _deliveries.value.find { it.id == recordId } ?: return null
+                if (del.lastEditedAt > 0L) {
+                    val rawUid = del.lastEditedByUid.trim()
+                    val rawName = del.lastEditedBy.trim()
+                    if (rawUid.isBlank() && rawName.isBlank()) return null
+                    val acc = resolveCanonicalUserAccount(rawUid, rawName)
+                    return RecordViewEntry(
+                        userId = acc?.id?.takeIf { it.isNotBlank() } ?: rawUid.ifBlank { rawName },
+                        userName = rawName.ifBlank { acc?.name.orEmpty() },
+                        userRole = acc?.role?.displayName.orEmpty(),
+                        viewedAt = del.lastEditedAt
+                    )
+                }
                 val rawUid = del.createdByUid.trim()
                 val rawName = del.createdBy.trim().ifBlank { del.staffName.trim() }
                 if (rawUid.isBlank() && rawName.isBlank()) return null
@@ -3656,6 +4065,18 @@ class WaterPlantRepository private constructor(private val context: Context) {
             }
             "expense" -> {
                 val exp = _expenses.value.find { it.id == recordId } ?: return null
+                if (exp.lastEditedAt > 0L) {
+                    val rawUid = exp.lastEditedByUid.trim()
+                    val rawName = exp.lastEditedBy.trim()
+                    if (rawUid.isBlank() && rawName.isBlank()) return null
+                    val acc = resolveCanonicalUserAccount(rawUid, rawName)
+                    return RecordViewEntry(
+                        userId = acc?.id?.takeIf { it.isNotBlank() } ?: rawUid.ifBlank { rawName },
+                        userName = rawName.ifBlank { acc?.name.orEmpty() },
+                        userRole = acc?.role?.displayName.orEmpty(),
+                        viewedAt = exp.lastEditedAt
+                    )
+                }
                 val rawUid = exp.createdByUid.trim()
                 val rawName = exp.enteredBy.trim()
                 if (rawUid.isBlank() && rawName.isBlank()) return null
@@ -3669,6 +4090,18 @@ class WaterPlantRepository private constructor(private val context: Context) {
             }
             "payment" -> {
                 val pay = _payments.value.find { it.id == recordId } ?: return null
+                if (pay.lastEditedAt > 0L) {
+                    val rawUid = pay.lastEditedByUid.trim()
+                    val rawName = pay.lastEditedBy.trim()
+                    if (rawUid.isBlank() && rawName.isBlank()) return null
+                    val acc = resolveCanonicalUserAccount(rawUid, rawName)
+                    return RecordViewEntry(
+                        userId = acc?.id?.takeIf { it.isNotBlank() } ?: rawUid.ifBlank { rawName },
+                        userName = rawName.ifBlank { acc?.name.orEmpty() },
+                        userRole = acc?.role?.displayName.orEmpty(),
+                        viewedAt = pay.lastEditedAt
+                    )
+                }
                 val rawUid = pay.createdByUid.trim()
                 val rawName = pay.receivedBy.trim()
                 if (rawUid.isBlank() && rawName.isBlank()) return null
@@ -3691,8 +4124,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
         receipts: List<TransactionViewReceipt> = _transactionViews.value
     ): List<RecordViewEntry> {
         val normType = type.trim().lowercase(Locale.ENGLISH)
+        val recordLastEditedAt = getRecordLastEditedAtLocked(normType, recordId)
         val fromReceipts = receipts
-            .filter { it.recordType.equals(normType, ignoreCase = true) && it.recordId == recordId }
+            .filter {
+                it.recordType.equals(normType, ignoreCase = true) &&
+                    it.recordId == recordId &&
+                    (recordLastEditedAt <= 0L || it.viewedAt >= recordLastEditedAt)
+            }
             .map {
                 RecordViewEntry(
                     userId = it.userId,
@@ -3701,9 +4139,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     viewedAt = it.viewedAt
                 )
             }
-        val creatorEntry = synthesizeCreatorViewEntry(normType, recordId)
-        val combinedLegacy = if (creatorEntry != null) listOf(creatorEntry) + legacyViewedBy else legacyViewedBy
-        return mergeViewEntries(combinedLegacy, fromReceipts)
+        val creatorOrEditorEntry = synthesizeCreatorViewEntry(normType, recordId)
+        val combinedLegacy = if (creatorOrEditorEntry != null) listOf(creatorOrEditorEntry) + legacyViewedBy else legacyViewedBy
+        return mergeViewEntries(combinedLegacy, fromReceipts, minValidTimestamp = recordLastEditedAt)
     }
 
     /**
@@ -3771,6 +4209,17 @@ class WaterPlantRepository private constructor(private val context: Context) {
         markRecordSeen("expense", id)
         storage.saveExpenses(_expenses.value)
         syncDocument("expenses", id, expense)
+        val expByLabel = if (expense.enteredBy.isNotBlank()) " • By ${expense.enteredBy}" else ""
+        val expDescPart = if (expense.description.isNotBlank()) " (${expense.description})" else ""
+        publishRecentAlert(
+            type = "expense",
+            recordId = id,
+            title = "New Expense • ${expense.categoryName}",
+            body = "Rs. ${expense.amount.toInt()}$expDescPart$expByLabel",
+            createdByUid = expense.createdByUid,
+            createdByName = expense.enteredBy,
+            createdAt = expense.createdAt
+        )
 
         // Save to Room SQLite database
         scope.launch {
@@ -4484,7 +4933,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
         isInventoryExpense: Boolean = false,
         inventoryItems: List<ExpenseInventoryLineItem> = emptyList(),
         allowDuplicate: Boolean = false,
-        salaryMonth: String = ""
+        salaryMonth: String = "",
+        expenseTargetMonth: String = ""
     ): String {
         return addExpenseGuarded(
             categoryId = categoryId,
@@ -4509,7 +4959,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
             isInventoryExpense = isInventoryExpense,
             inventoryItems = inventoryItems,
             allowDuplicate = allowDuplicate,
-            salaryMonth = salaryMonth
+            salaryMonth = salaryMonth,
+            expenseTargetMonth = expenseTargetMonth
         ).first
     }
 
@@ -4541,7 +4992,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
         isInventoryExpense: Boolean = false,
         inventoryItems: List<ExpenseInventoryLineItem> = emptyList(),
         allowDuplicate: Boolean = false,
-        salaryMonth: String = ""
+        salaryMonth: String = "",
+        expenseTargetMonth: String = ""
     ): Pair<String, Boolean> = synchronized(mutationLock) {
         if (!hasPermission(AppModule.EXPENSES, PermissionAction.ADD)) return@synchronized Pair("", false)
         val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
@@ -4552,7 +5004,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val cleanNotes = notes.trim()
         val cleanInv = invoiceNumber.trim()
         val cleanStaffId = staffMemberId.trim()
-        val cleanSalaryMonth = salaryMonth.trim().take(7)
+        val isSalaryCategory = categoryId == "cat_salary" || categoryName.contains("salary", ignoreCase = true)
+        val cleanTargetMonth = expenseTargetMonth.trim().take(7).ifBlank { salaryMonth.trim().take(7) }
+        val cleanSalaryMonth = if (isSalaryCategory) cleanTargetMonth else ""
 
         if (!allowDuplicate && amount > 0.0) {
             val recentDuplicate = _expenses.value.firstOrNull { existing ->
@@ -4568,6 +5022,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     existing.invoiceNumber.trim() == cleanInv &&
                     existing.staffMemberId.trim() == cleanStaffId &&
                     existing.salaryMonth.trim().take(7) == cleanSalaryMonth &&
+                    existing.expenseTargetMonth.trim().take(7) == cleanTargetMonth &&
                     (nowMillis - existing.createdAt) in 0L..30_000L
             }
             if (recentDuplicate != null) {
@@ -4616,12 +5071,24 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 staffMemberId = cleanStaffId,
                 staffMemberName = staffMemberName.trim(),
                 salaryMonth = cleanSalaryMonth,
+                expenseTargetMonth = cleanTargetMonth,
                 viewedBy = listOfNotNull(buildCurrentUserViewEntry(nowMillis))
             )
             _expenses.value = listOf(expense) + _expenses.value
             markRecordSeen("expense", expId)
             storage.saveExpenses(_expenses.value)
             syncDocument("expenses", expId, expense)
+            val exp2ByLabel = if (expense.enteredBy.isNotBlank()) " • By ${expense.enteredBy}" else ""
+            val exp2DescPart = if (expense.description.isNotBlank()) " (${expense.description})" else ""
+            publishRecentAlert(
+                type = "expense",
+                recordId = expId,
+                title = "New Expense • $categoryName",
+                body = "Rs. ${amount.toInt()}$exp2DescPart$exp2ByLabel",
+                createdByUid = expense.createdByUid,
+                createdByName = expense.enteredBy,
+                createdAt = expense.createdAt
+            )
             appendAuditLog(AuditActionType.CREATE, AppModule.EXPENSES, expId, "$voucher • $categoryName", updatedValue = "Rs. ${amount.toInt()} (${type.name})")
 
             val roleNotice = if (isAdmin) "Verified" else "Pending Admin Acknowledgment"
@@ -5255,9 +5722,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
     // =============================================================
 
     fun addPlantWorker(worker: PlantWorker): Pair<Boolean, String> = synchronized(mutationLock) {
-        if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.ADD) &&
-            !hasPermission(AppModule.EXPENSES, PermissionAction.ADD) &&
-            _currentUser.value.role != UserRole.ADMIN
+        if (!hasPermission(AppModule.PLANT_STAFF, PermissionAction.ADD) &&
+            !hasPermission(AppModule.PLANT_STAFF, PermissionAction.MANAGE)
         ) {
             return@synchronized Pair(false, "Permission required to add staff members.")
         }
@@ -5296,8 +5762,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
     }
 
     fun updatePlantWorker(worker: PlantWorker): Pair<Boolean, String> = synchronized(mutationLock) {
-        if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.EDIT) &&
-            _currentUser.value.role != UserRole.ADMIN
+        if (!hasPermission(AppModule.PLANT_STAFF, PermissionAction.EDIT) &&
+            !hasPermission(AppModule.PLANT_STAFF, PermissionAction.MANAGE)
         ) {
             return@synchronized Pair(false, "Permission required to update staff members.")
         }
@@ -5330,10 +5796,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
     }
 
     fun deletePlantWorker(workerId: String): Pair<Boolean, String> = synchronized(mutationLock) {
-        if (!hasPermission(AppModule.STAFF_MANAGEMENT, PermissionAction.DELETE) &&
-            _currentUser.value.role != UserRole.ADMIN
-        ) {
-            return@synchronized Pair(false, "Admin permission required to delete staff members.")
+        if (!hasPermission(AppModule.PLANT_STAFF, PermissionAction.DELETE)) {
+            return@synchronized Pair(false, "Permission required to delete staff members.")
         }
         val existing = _plantWorkers.value.find { it.id == workerId }
             ?: return@synchronized Pair(false, "Staff member not found.")
@@ -7056,7 +7520,10 @@ class WaterPlantRepository private constructor(private val context: Context) {
     // --- Sub-Tab 3: Costing & Monthly Financials (STRICT ADMIN ONLY) ---
 
     fun saveBottleCosting(record: BottleCostingRecord): Pair<Boolean, String> {
-        if (!hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.EDIT)) {
+        if (!hasPermission(AppModule.COSTING_PNL, PermissionAction.ADD) &&
+            !hasPermission(AppModule.COSTING_PNL, PermissionAction.EDIT) &&
+            !hasPermission(AppModule.COSTING_PNL, PermissionAction.MANAGE)
+        ) {
             return Pair(false, "Security Error: Costing permission required (لاگت ماڈیول میں تبدیلی کی اجازت درکار ہے)")
         }
         val size = _bottleSizes.value.find { it.id == record.bottleSizeId }
@@ -7149,7 +7616,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
     }
 
     fun deleteBottleCosting(costingId: String): Pair<Boolean, String> {
-        if (!hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.DELETE)) {
+        if (!hasPermission(AppModule.COSTING_PNL, PermissionAction.DELETE)) {
             return Pair(false, "Security Error: Costing delete permission required")
         }
         _bottleCostings.value = _bottleCostings.value.filterNot { it.id == costingId }
@@ -7182,25 +7649,255 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 roPlantRent = OperationalCostLine(budgetAmount = template.roPlantRent.budgetAmount, actualAmount = 0.0),
                 vehicleMonthlyRent = OperationalCostLine(budgetAmount = template.vehicleMonthlyRent.budgetAmount, actualAmount = 0.0),
                 electricityBill = OperationalCostLine(budgetAmount = template.electricityBill.budgetAmount, actualAmount = 0.0),
-                otherFixedCosts = OperationalCostLine(budgetAmount = template.otherFixedCosts.budgetAmount, actualAmount = 0.0)
+                otherFixedCosts = OperationalCostLine(budgetAmount = template.otherFixedCosts.budgetAmount, actualAmount = 0.0),
+                categoryBudgets = template.categoryBudgets.filterValues { it > 0.0 }
             )
         } else {
             MonthlyOperationalCostRecord(id = "moc_$cleanMonth", month = cleanMonth)
         }
     }
 
+    /**
+     * Live category-wise Monthly Operational Cost breakdown for [month] ("YYYY-MM"):
+     * - Staff Salary is auto-calculated from Staff module (_plantWorkers, prorated by joiningDate).
+     * - All non-inventory OPEX Expense categories pick Actuals live from the Expenses tab.
+     * - Whenever Actual > 0 for a category, Effective cost automatically uses Actual; otherwise Budget.
+     * - Legacy saved operational lines (roPlantRent / vehicleMonthlyRent / legacy actuals) remain 100% preserved.
+     */
+    fun getMonthlyOperationalCategorySummary(month: String): List<MonthlyOperationalCategoryRow> {
+        val cleanMonth = month.ifBlank { SimpleDateFormat("yyyy-MM", Locale.US).format(Date()) }
+        val opRec = getMonthlyOperationalCostForMonth(cleanMonth)
+
+        val rows = mutableListOf<MonthlyOperationalCategoryRow>()
+
+        // 1. Staff Salary (auto from Staff section — prorated by joiningDate)
+        val activeSalariedWorkers = _plantWorkers.value.filter { it.active && it.monthlySalary > 0.0 }
+        val activeMonthWorkers = activeSalariedWorkers.filter { w ->
+            val jDate = w.joiningDate.trim()
+            jDate.length < 10 || jDate.take(7) <= cleanMonth
+        }
+        val staffSalaryTotal = activeMonthWorkers.sumOf { w ->
+            calculateProratedWorkerSalaryForMonth(w, cleanMonth).first.coerceAtLeast(0.0)
+        }
+        rows.add(
+            MonthlyOperationalCategoryRow(
+                categoryId = "cat_salary",
+                label = "Staff Salary",
+                budgetAmount = 0.0,
+                actualAmount = staffSalaryTotal,
+                effectiveAmount = staffSalaryTotal,
+                isUsingActual = staffSalaryTotal > 0.0,
+                isStaffAuto = true,
+                activeStaffCount = activeMonthWorkers.size
+            )
+        )
+
+        // Identify inventory categories so bottle/material purchases aren't double-counted in overhead
+        val allCats = _expenseCategories.value
+        val inventoryCatIds = allCats.filter { it.isInventoryCategory }.map { it.id }.toSet()
+
+        // Non-inventory OPEX expenses for this month (excluding salary & inventory purchases)
+        // Honors explicit expenseTargetMonth (e.g., RO Plant / Vehicle Maintenance paid for another month)
+        val monthOpexExpenses = _expenses.value.filter { exp ->
+            if (exp.effectiveAccountingMonth != cleanMonth) return@filter false
+            if (exp.expenseType != ExpenseType.OPEX) return@filter false
+            if (exp.hasInventoryItems || exp.categoryId in inventoryCatIds) return@filter false
+            val isSalaryExp = exp.categoryId == "cat_salary" ||
+                exp.categoryName.contains("salary", ignoreCase = true) ||
+                exp.staffMemberId.isNotBlank()
+            !isSalaryExp
+        }
+
+        // Build ordered non-inventory OPEX categories (priority core categories first)
+        val priorityOrder = listOf(
+            "cat_fuel",
+            "cat_vehicle_maint",
+            "cat_maint",
+            "cat_electricity",
+            "cat_entertainment",
+            "cat_misc",
+            "cat_others"
+        )
+        val nonInvOpexCats = allCats
+            .filter { it.type == ExpenseType.OPEX && !it.isInventoryCategory && it.id != "cat_salary" && !it.name.contains("salary", ignoreCase = true) }
+            .sortedWith(
+                compareBy<ExpenseCategory> { cat ->
+                    val idx = priorityOrder.indexOf(cat.id)
+                    if (idx >= 0) idx else priorityOrder.size
+                }.thenBy { it.name.lowercase(Locale.US) }
+            )
+
+        val matchedExpenseIds = mutableSetOf<String>()
+
+        fun displayNameForCategory(cat: ExpenseCategory): String = when (cat.id) {
+            "cat_fuel" -> if (cat.name.equals("Fuel / Rent", ignoreCase = true)) "Fuel / Vehicle Rent" else cat.name
+            "cat_maint" -> if (cat.name.equals("Plant Maintenance", ignoreCase = true)) "RO Plant Maintenance" else cat.name
+            else -> cat.name
+        }
+
+        fun legacyLineForCategory(catId: String): OperationalCostLine? = when (catId) {
+            "cat_vehicle_maint" -> opRec.vehicleMaintenance
+            "cat_maint" -> opRec.roMaintenance
+            "cat_electricity" -> opRec.electricityBill
+            "cat_others" -> opRec.otherFixedCosts
+            else -> null
+        }
+
+        nonInvOpexCats.forEach { cat ->
+            val isFuelCat = cat.id == "cat_fuel"
+            val matched = monthOpexExpenses.filter { exp ->
+                exp.id !in matchedExpenseIds && (
+                    exp.categoryId == cat.id ||
+                        (isFuelCat && isFuelExpense(exp)) ||
+                        (exp.categoryId.isBlank() && exp.categoryName.equals(cat.name, ignoreCase = true))
+                    )
+            }
+            matched.forEach { matchedExpenseIds.add(it.id) }
+
+            val liveExpenseActual = matched.sumOf { it.amount }.coerceAtLeast(0.0)
+            val legacyLine = legacyLineForCategory(cat.id)
+            val budget = (opRec.categoryBudgets[cat.id] ?: legacyLine?.budgetAmount ?: 0.0).coerceAtLeast(0.0)
+            // Live expense from Expenses tab ALWAYS takes precedence; fallback to legacy saved actual if present
+            val actual = if (liveExpenseActual > 0.0) liveExpenseActual else (legacyLine?.actualAmount ?: 0.0).coerceAtLeast(0.0)
+            val effective = if (actual > 0.0) actual else budget
+
+            rows.add(
+                MonthlyOperationalCategoryRow(
+                    categoryId = cat.id,
+                    label = displayNameForCategory(cat),
+                    budgetAmount = budget,
+                    actualAmount = actual,
+                    effectiveAmount = effective,
+                    isUsingActual = actual > 0.0,
+                    isStaffAuto = false,
+                    isFuelCategory = isFuelCat,
+                    expenseCount = matched.size
+                )
+            )
+        }
+
+        // Include any remaining unmatched non-inventory OPEX expenses (e.g., deleted/custom category)
+        val unmatched = monthOpexExpenses.filter { it.id !in matchedExpenseIds }
+        unmatched.groupBy { exp ->
+            exp.categoryId.ifBlank { "custom_${exp.categoryName.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_")}" }
+        }.forEach { (catKey, exps) ->
+            val label = exps.firstOrNull()?.categoryName?.ifBlank { "Other Expense" } ?: "Other Expense"
+            val actual = exps.sumOf { it.amount }.coerceAtLeast(0.0)
+            val budget = (opRec.categoryBudgets[catKey] ?: 0.0).coerceAtLeast(0.0)
+            rows.add(
+                MonthlyOperationalCategoryRow(
+                    categoryId = catKey,
+                    label = label,
+                    budgetAmount = budget,
+                    actualAmount = actual,
+                    effectiveAmount = if (actual > 0.0) actual else budget,
+                    isUsingActual = actual > 0.0,
+                    isFuelCategory = exps.any { isFuelExpense(it) },
+                    expenseCount = exps.size
+                )
+            )
+        }
+
+        // Preserve legacy-only RO Plant Rent & Vehicle Monthly Rent lines when previously saved (> 0)
+        if (opRec.roPlantRent.budgetAmount > 0.0 || opRec.roPlantRent.actualAmount > 0.0) {
+            rows.add(
+                MonthlyOperationalCategoryRow(
+                    categoryId = "legacy_ro_plant_rent",
+                    label = "RO Plant Rent",
+                    budgetAmount = opRec.roPlantRent.budgetAmount,
+                    actualAmount = opRec.roPlantRent.actualAmount,
+                    effectiveAmount = opRec.roPlantRent.effectiveAmount,
+                    isUsingActual = opRec.roPlantRent.isUsingActual,
+                    isLegacyOnly = true
+                )
+            )
+        }
+        if (opRec.vehicleMonthlyRent.budgetAmount > 0.0 || opRec.vehicleMonthlyRent.actualAmount > 0.0) {
+            rows.add(
+                MonthlyOperationalCategoryRow(
+                    categoryId = "legacy_vehicle_rent",
+                    label = "Vehicle Monthly Rent",
+                    budgetAmount = opRec.vehicleMonthlyRent.budgetAmount,
+                    actualAmount = opRec.vehicleMonthlyRent.actualAmount,
+                    effectiveAmount = opRec.vehicleMonthlyRent.effectiveAmount,
+                    isUsingActual = opRec.vehicleMonthlyRent.isUsingActual,
+                    isLegacyOnly = true
+                )
+            )
+        }
+
+        return rows
+    }
+
+    /**
+     * Saves category-wise monthly budgets for [month] ("YYYY-MM") while keeping legacy fields synced
+     * and preserving live Expense-driven actuals.
+     */
+    fun saveMonthlyCategoryBudgets(
+        month: String,
+        categoryBudgets: Map<String, Double>
+    ): Pair<Boolean, String> {
+        val cleanMonth = month.ifBlank { SimpleDateFormat("yyyy-MM", Locale.US).format(Date()) }
+        val existing = getMonthlyOperationalCostForMonth(cleanMonth)
+        val sanitized = categoryBudgets
+            .filterKeys { it.isNotBlank() && it != "cat_salary" }
+            .mapValues { it.value.coerceAtLeast(0.0) }
+        val mergedBudgets = (existing.categoryBudgets + sanitized).filterValues { it > 0.0 }
+
+        val updated = existing.copy(
+            month = cleanMonth,
+            vehicleMaintenance = existing.vehicleMaintenance.copy(
+                budgetAmount = sanitized["cat_vehicle_maint"] ?: existing.vehicleMaintenance.budgetAmount
+            ),
+            roMaintenance = existing.roMaintenance.copy(
+                budgetAmount = sanitized["cat_maint"] ?: existing.roMaintenance.budgetAmount
+            ),
+            roPlantRent = existing.roPlantRent.copy(
+                budgetAmount = sanitized["legacy_ro_plant_rent"] ?: existing.roPlantRent.budgetAmount
+            ),
+            vehicleMonthlyRent = existing.vehicleMonthlyRent.copy(
+                budgetAmount = sanitized["legacy_vehicle_rent"] ?: existing.vehicleMonthlyRent.budgetAmount
+            ),
+            electricityBill = existing.electricityBill.copy(
+                budgetAmount = sanitized["cat_electricity"] ?: existing.electricityBill.budgetAmount
+            ),
+            otherFixedCosts = existing.otherFixedCosts.copy(
+                budgetAmount = sanitized["cat_others"] ?: existing.otherFixedCosts.budgetAmount
+            ),
+            categoryBudgets = mergedBudgets
+        )
+        return saveMonthlyOperationalCost(updated)
+    }
+
     fun saveMonthlyOperationalCost(record: MonthlyOperationalCostRecord): Pair<Boolean, String> {
-        if (!hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.EDIT) &&
-            !hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.ADD)
+        if (!hasPermission(AppModule.COSTING_PNL, PermissionAction.EDIT) &&
+            !hasPermission(AppModule.COSTING_PNL, PermissionAction.ADD) &&
+            !hasPermission(AppModule.COSTING_PNL, PermissionAction.MANAGE)
         ) {
-            return Pair(false, "Security Error: Admin permission required to update Monthly Operational Costs")
+            return Pair(false, "Security Error: Costing permission required to update Monthly Operational Costs")
         }
         val cleanMonth = record.month.ifBlank { SimpleDateFormat("yyyy-MM", Locale.US).format(Date()) }
         val docId = "moc_$cleanMonth"
         return withSyncAction("Monthly Operational Costs • $cleanMonth") {
+            val syncedBudgets = record.categoryBudgets.toMutableMap().apply {
+                if (record.vehicleMaintenance.budgetAmount > 0.0 && "cat_vehicle_maint" !in this) {
+                    put("cat_vehicle_maint", record.vehicleMaintenance.budgetAmount)
+                }
+                if (record.roMaintenance.budgetAmount > 0.0 && "cat_maint" !in this) {
+                    put("cat_maint", record.roMaintenance.budgetAmount)
+                }
+                if (record.electricityBill.budgetAmount > 0.0 && "cat_electricity" !in this) {
+                    put("cat_electricity", record.electricityBill.budgetAmount)
+                }
+                if (record.otherFixedCosts.budgetAmount > 0.0 && "cat_others" !in this) {
+                    put("cat_others", record.otherFixedCosts.budgetAmount)
+                }
+            }.filterValues { it > 0.0 }
+
             val finalRecord = record.copy(
                 id = docId,
                 month = cleanMonth,
+                categoryBudgets = syncedBudgets,
                 updatedBy = _currentUser.value.name.ifBlank { "Admin" },
                 timestamp = System.currentTimeMillis()
             )
@@ -7210,10 +7907,10 @@ class WaterPlantRepository private constructor(private val context: Context) {
             syncDocument("monthlyOperationalCosts", docId, finalRecord)
             addNotification(
                 "Monthly Operational Costs Saved",
-                "Saved operational costs for $cleanMonth (Effective: Rs. ${finalRecord.totalEffectiveCost.toInt()}).",
+                "Saved operational budgets for $cleanMonth.",
                 NotificationSeverity.SUCCESS
             )
-            Pair(true, "Monthly operational costs saved for $cleanMonth")
+            Pair(true, "Monthly budgets saved for $cleanMonth")
         }
     }
 
@@ -7477,80 +8174,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
             monthlyStaffSalariesTotal / daysInMonth.toDouble()
         }
 
-        // Step 3B: Monthly Operational Costs (6 categories — Actual Expense overrides Budget when > 0)
-        val opBreakdown: List<OperationalCostBreakdownItem>
-        val monthlyOperationalCostsTotal: Double
-        val dailyOperationalCostRate: Double
-        val allocatedOperationalCost: Double
-
-        if (period == CostingReportPeriod.YEARLY) {
-            val yearRecords = (1..12).map { m ->
-                getMonthlyOperationalCostForMonth(String.format(Locale.US, "%04d-%02d", refYear, m))
-            }
-            fun aggregateLine(
-                label: String,
-                urdu: String,
-                selector: (MonthlyOperationalCostRecord) -> OperationalCostLine
-            ): OperationalCostBreakdownItem {
-                val lines = yearRecords.map(selector)
-                val totalBud = lines.sumOf { it.budgetAmount }
-                val totalAct = lines.sumOf { it.actualAmount }
-                val totalEff = lines.sumOf { it.effectiveAmount }
-                return OperationalCostBreakdownItem(
-                    label = label,
-                    urduLabel = urdu,
-                    budgetAmount = totalBud,
-                    actualAmount = totalAct,
-                    effectiveMonthlyAmount = totalEff / 12.0,
-                    isUsingActual = lines.any { it.isUsingActual },
-                    allocatedPeriodAmount = totalEff
-                )
-            }
-            opBreakdown = listOf(
-                aggregateLine("Vehicle Maintenance", "گاڑی کی مرمت") { it.vehicleMaintenance },
-                aggregateLine("RO Maintenance", "آر او پلانٹ مرمت") { it.roMaintenance },
-                aggregateLine("RO Plant Rent", "آر او پلانٹ کرایہ") { it.roPlantRent },
-                aggregateLine("Vehicle Monthly Rent", "گاڑی کا ماہانہ کرایہ") { it.vehicleMonthlyRent },
-                aggregateLine("Electricity Bill", "بجلی کا بل") { it.electricityBill },
-                aggregateLine("Other Fixed Costs", "دیگر مستقل اخراجات") { it.otherFixedCosts }
-            )
-            allocatedOperationalCost = opBreakdown.sumOf { it.allocatedPeriodAmount }
-            monthlyOperationalCostsTotal = allocatedOperationalCost / 12.0
-            dailyOperationalCostRate = allocatedOperationalCost / daysInPeriod.toDouble()
-        } else {
-            val opRec = getMonthlyOperationalCostForMonth(monthKey)
-            val allocationFactor = when (period) {
-                CostingReportPeriod.DAILY -> 1.0 / daysInMonth.toDouble()
-                CostingReportPeriod.WEEKLY -> 7.0 / daysInMonth.toDouble()
-                CostingReportPeriod.MONTHLY -> 1.0
-                CostingReportPeriod.YEARLY -> 12.0
-            }
-            fun makeItem(label: String, urdu: String, line: OperationalCostLine): OperationalCostBreakdownItem {
-                val eff = line.effectiveAmount
-                return OperationalCostBreakdownItem(
-                    label = label,
-                    urduLabel = urdu,
-                    budgetAmount = line.budgetAmount,
-                    actualAmount = line.actualAmount,
-                    effectiveMonthlyAmount = eff,
-                    isUsingActual = line.isUsingActual,
-                    allocatedPeriodAmount = eff * allocationFactor
-                )
-            }
-            opBreakdown = listOf(
-                makeItem("Vehicle Maintenance", "گاڑی کی مرمت", opRec.vehicleMaintenance),
-                makeItem("RO Maintenance", "آر او پلانٹ مرمت", opRec.roMaintenance),
-                makeItem("RO Plant Rent", "آر او پلانٹ کرایہ", opRec.roPlantRent),
-                makeItem("Vehicle Monthly Rent", "گاڑی کا ماہانہ کرایہ", opRec.vehicleMonthlyRent),
-                makeItem("Electricity Bill", "بجلی کا بل", opRec.electricityBill),
-                makeItem("Other Fixed Costs", "دیگر مستقل اخراجات", opRec.otherFixedCosts)
-            )
-            monthlyOperationalCostsTotal = opRec.totalEffectiveCost
-            dailyOperationalCostRate = monthlyOperationalCostsTotal / daysInMonth.toDouble()
-            allocatedOperationalCost = monthlyOperationalCostsTotal * allocationFactor
-        }
-
-        // Legacy OPEX/CAPEX/MonthlyRecurring tracking + Period Daily Fuel Cost
+        // Period expenses + Daily Fuel Cost (computed first so Fuel is never double-counted with Monthly OpEx)
         val periodExpenses = _expenses.value.filter {
             it.date.isNotBlank() && it.date >= startDate && it.date <= endDate
         }
@@ -7563,6 +8187,144 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val excludedCapex = periodExpenses
             .filter { it.expenseType == ExpenseType.CAPEX }
             .sumOf { it.amount }
+
+        // Step 3B: Category-wise Monthly Operational Costs (Live Actuals from Expenses tab override Budget when > 0)
+        val opBreakdown: List<OperationalCostBreakdownItem>
+        val monthlyOperationalCostsTotal: Double
+        val dailyOperationalCostRate: Double
+        val allocatedOperationalCost: Double
+
+        if (period == CostingReportPeriod.YEARLY) {
+            val yearSummaries = (1..12).map { m ->
+                getMonthlyOperationalCategorySummary(String.format(Locale.US, "%04d-%02d", refYear, m))
+                    .filterNot { it.isStaffAuto }
+            }
+            data class YearlyCatAcc(
+                val categoryId: String,
+                val label: String,
+                val isFuel: Boolean,
+                var budgetSum: Double = 0.0,
+                var actualSum: Double = 0.0,
+                var effectiveSum: Double = 0.0,
+                var allocatedExcludingLiveFuel: Double = 0.0,
+                var anyActual: Boolean = false
+            )
+            val accMap = linkedMapOf<String, YearlyCatAcc>()
+            yearSummaries.forEach { monthRows ->
+                monthRows.forEach { row ->
+                    val acc = accMap.getOrPut(row.categoryId) {
+                        YearlyCatAcc(row.categoryId, row.label, row.isFuelCategory)
+                    }
+                    acc.budgetSum += row.budgetAmount
+                    acc.actualSum += row.actualAmount
+                    acc.effectiveSum += row.effectiveAmount
+                    if (row.isUsingActual) acc.anyActual = true
+                    if (row.isFuelCategory) {
+                        // Months with actual fuel are already summed in dailyFuelCost; only add unspent fuel budget
+                        if (row.actualAmount <= 0.0 && row.budgetAmount > 0.0) {
+                            acc.allocatedExcludingLiveFuel += row.budgetAmount
+                        }
+                    } else {
+                        acc.allocatedExcludingLiveFuel += row.effectiveAmount
+                    }
+                }
+            }
+            val visibleItems = accMap.values.filter { it.effectiveSum > 0.0 || it.budgetSum > 0.0 || it.actualSum > 0.0 }
+            opBreakdown = visibleItems.map { acc ->
+                val displayAllocated = if (acc.isFuel && acc.anyActual) {
+                    acc.allocatedExcludingLiveFuel + dailyFuelCost
+                } else {
+                    acc.allocatedExcludingLiveFuel
+                }
+                OperationalCostBreakdownItem(
+                    label = acc.label,
+                    urduLabel = "",
+                    budgetAmount = acc.budgetSum,
+                    actualAmount = acc.actualSum,
+                    effectiveMonthlyAmount = acc.effectiveSum / 12.0,
+                    isUsingActual = acc.anyActual,
+                    allocatedPeriodAmount = displayAllocated,
+                    categoryId = acc.categoryId
+                )
+            }
+            allocatedOperationalCost = accMap.values.sumOf { it.allocatedExcludingLiveFuel }
+            monthlyOperationalCostsTotal = allocatedOperationalCost / 12.0
+            dailyOperationalCostRate = allocatedOperationalCost / daysInPeriod.toDouble()
+        } else {
+            val monthRows = getMonthlyOperationalCategorySummary(monthKey).filterNot { it.isStaffAuto }
+            val allocationFactor = when (period) {
+                CostingReportPeriod.DAILY -> 1.0 / daysInMonth.toDouble()
+                CostingReportPeriod.WEEKLY -> 7.0 / daysInMonth.toDouble()
+                CostingReportPeriod.MONTHLY -> 1.0
+                CostingReportPeriod.YEARLY -> 12.0
+            }
+            var nonFuelMonthlyEffectiveSum = 0.0
+            var nonFuelAllocatedSum = 0.0
+            val breakdownBuilder = mutableListOf<OperationalCostBreakdownItem>()
+
+            monthRows.forEach { row ->
+                val hasValue = row.effectiveAmount > 0.0 || row.budgetAmount > 0.0 || row.actualAmount > 0.0
+                if (row.isFuelCategory) {
+                    if (row.actualAmount > 0.0) {
+                        // Fuel actual is tracked cleanly via dailyFuelCost (no double counting!)
+                        if (hasValue) {
+                            breakdownBuilder.add(
+                                OperationalCostBreakdownItem(
+                                    label = row.label,
+                                    urduLabel = "",
+                                    budgetAmount = row.budgetAmount,
+                                    actualAmount = row.actualAmount,
+                                    effectiveMonthlyAmount = row.actualAmount,
+                                    isUsingActual = true,
+                                    allocatedPeriodAmount = dailyFuelCost,
+                                    categoryId = row.categoryId
+                                )
+                            )
+                        }
+                    } else if (row.budgetAmount > 0.0) {
+                        // No actual fuel expense yet -> use budgeted amount!
+                        val alloc = row.budgetAmount * allocationFactor
+                        nonFuelMonthlyEffectiveSum += row.budgetAmount
+                        nonFuelAllocatedSum += alloc
+                        breakdownBuilder.add(
+                            OperationalCostBreakdownItem(
+                                label = row.label,
+                                urduLabel = "",
+                                budgetAmount = row.budgetAmount,
+                                actualAmount = 0.0,
+                                effectiveMonthlyAmount = row.budgetAmount,
+                                isUsingActual = false,
+                                allocatedPeriodAmount = alloc,
+                                categoryId = row.categoryId
+                            )
+                        )
+                    }
+                } else {
+                    val eff = row.effectiveAmount
+                    val alloc = eff * allocationFactor
+                    nonFuelMonthlyEffectiveSum += eff
+                    nonFuelAllocatedSum += alloc
+                    if (hasValue) {
+                        breakdownBuilder.add(
+                            OperationalCostBreakdownItem(
+                                label = row.label,
+                                urduLabel = "",
+                                budgetAmount = row.budgetAmount,
+                                actualAmount = row.actualAmount,
+                                effectiveMonthlyAmount = eff,
+                                isUsingActual = row.isUsingActual,
+                                allocatedPeriodAmount = alloc,
+                                categoryId = row.categoryId
+                            )
+                        )
+                    }
+                }
+            }
+            opBreakdown = breakdownBuilder
+            monthlyOperationalCostsTotal = nonFuelMonthlyEffectiveSum
+            dailyOperationalCostRate = monthlyOperationalCostsTotal / daysInMonth.toDouble()
+            allocatedOperationalCost = nonFuelAllocatedSum
+        }
 
         val totalOperationalAndStaffCost = allocatedStaffSalaryCost + allocatedOperationalCost + dailyFuelCost
 
@@ -7590,9 +8352,10 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
         // Use Redesigned Section 4 formula whenever any new costing data (10-field bottle costing, staff salaries,
         // 6-item monthly operational costs, or daily fuel cost) is active, or when no legacy monthlyRecurringExpenses exist.
+        val hasSavedOperationalBudgets = _monthlyOperationalCosts.value.isNotEmpty()
         val usesLegacyOnlyFormula = !usedDetailedCosting &&
             allocatedStaffSalaryCost <= 0.0 &&
-            monthlyOperationalCostsTotal <= 0.0 &&
+            !hasSavedOperationalBudgets &&
             dailyFuelCost <= 0.0 &&
             legacyMonthlyRecurringTotal > 0.0
 
@@ -7990,13 +8753,14 @@ class WaterPlantRepository private constructor(private val context: Context) {
             deliveryCharges = cleanCharges,
             discount = cleanDiscount,
             totalAmount = computedTotalAmount,
-            viewedBy = old.viewedBy,
+            viewedBy = listOfNotNull(buildCurrentUserViewEntry(now)),
             lastEditedAt = now,
             lastEditedBy = editorName,
             lastEditedByUid = editorUid,
             lastEditNote = combinedEditNote,
             editHistory = old.editHistory + deliveryHistoryEntry
         )
+        resetTransactionViewsOnEditLocked("delivery", normalizedUpdatedDelivery.id, now)
         markRecordEditSeen("delivery", normalizedUpdatedDelivery.id, now)
 
         val oldRetFull = old.items.filter(::isItemReturnable).sumOf { it.quantity }
@@ -8583,13 +9347,14 @@ class WaterPlantRepository private constructor(private val context: Context) {
             )
 
             val finalExpense = baseExpense.copy(
-                viewedBy = old.viewedBy,
+                viewedBy = listOfNotNull(buildCurrentUserViewEntry(now)),
                 lastEditedAt = now,
                 lastEditedBy = editorName,
                 lastEditedByUid = editorUid,
                 lastEditNote = combinedExpEditNote,
                 editHistory = old.editHistory + expHistoryEntry
             )
+            resetTransactionViewsOnEditLocked("expense", finalExpense.id, now)
             markRecordEditSeen("expense", finalExpense.id, now)
 
             _expenses.value = _expenses.value.map { if (it.id == finalExpense.id) finalExpense else it }
@@ -8650,11 +9415,13 @@ class WaterPlantRepository private constructor(private val context: Context) {
         val stampedPayment = updatedPayment.copy(
             amount = cleanNewAmount,
             discount = cleanNewDiscount,
+            viewedBy = listOfNotNull(buildCurrentUserViewEntry(now)),
             lastEditedAt = now,
             lastEditedBy = editorName,
             lastEditedByUid = editorUid,
             editHistory = old.editHistory + payHistoryEntry
         )
+        resetTransactionViewsOnEditLocked("payment", stampedPayment.id, now)
         markRecordEditSeen("payment", stampedPayment.id, now)
         withSyncAction("Edit Payment ${stampedPayment.receiptNumber}") {
             val settledDelta = (stampedPayment.amount + stampedPayment.discount) - (old.amount + old.discount)
@@ -9638,6 +10405,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 closing
             }
 
+            com.example.util.CashClosingReminderScheduler.cancelTodayNotification(context.applicationContext, summary.date)
             val diffLabel = if (finalClosing.isBalanced) "Balanced" else if (finalClosing.isShortage) "Shortage: Rs. ${kotlin.math.abs(diff)} (Pending Admin Approval)" else "Surplus: Rs. $diff (Pending Admin Approval)"
             appendAuditLog(AuditActionType.CREATE, AppModule.PAYMENTS_BALANCES, finalClosing.id, "Cash Closing ${summary.date}", updatedValue = "Actual Rs. ${actualCountedCash.toInt()} ($diffLabel)")
             addNotification(
@@ -9851,6 +10619,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
         storage.loadMonthlyRecurringExpenses()?.let { _monthlyRecurringExpenses.value = it } ?: storage.saveMonthlyRecurringExpenses(_monthlyRecurringExpenses.value)
         storage.loadMonthlyOperationalCosts()?.let { _monthlyOperationalCosts.value = it } ?: storage.saveMonthlyOperationalCosts(_monthlyOperationalCosts.value)
         storage.loadPlantWorkers()?.let { _plantWorkers.value = it } ?: storage.savePlantWorkers(_plantWorkers.value)
+        storage.loadCustomerOrders()?.let { _customerOrders.value = it } ?: storage.saveCustomerOrders(_customerOrders.value)
         storage.loadCurrentProfile()?.let { _currentUser.value = it }
         refreshSeenRecordsForCurrentUser()
         _notificationsEnabled.value = TransactionNotificationHelper.isNotificationsEnabled(context.applicationContext)
@@ -10486,9 +11255,12 @@ class WaterPlantRepository private constructor(private val context: Context) {
                             val localById = _deliveries.value.associateBy { it.id }
                             val mergedList = list.map { del ->
                                 val prev = localById[del.id]
-                                if (prev != null && prev.viewedBy.isNotEmpty()) {
-                                    del.copy(viewedBy = mergeViewEntries(prev.viewedBy, del.viewedBy))
-                                } else del
+                                val mergedViews = if (prev != null && prev.viewedBy.isNotEmpty()) {
+                                    mergeViewEntries(prev.viewedBy, del.viewedBy, minValidTimestamp = del.lastEditedAt)
+                                } else {
+                                    mergeViewEntries(del.viewedBy, emptyList(), minValidTimestamp = del.lastEditedAt)
+                                }
+                                del.copy(viewedBy = mergedViews)
                             }
                             _deliveries.value = mergedList
                             storage.saveDeliveries(mergedList)
@@ -10529,9 +11301,12 @@ class WaterPlantRepository private constructor(private val context: Context) {
                             val localPayById = _payments.value.associateBy { it.id }
                             val mergedPays = list.map { pay ->
                                 val prev = localPayById[pay.id]
-                                if (prev != null && prev.viewedBy.isNotEmpty()) {
-                                    pay.copy(viewedBy = mergeViewEntries(prev.viewedBy, pay.viewedBy))
-                                } else pay
+                                val mergedViews = if (prev != null && prev.viewedBy.isNotEmpty()) {
+                                    mergeViewEntries(prev.viewedBy, pay.viewedBy, minValidTimestamp = pay.lastEditedAt)
+                                } else {
+                                    mergeViewEntries(pay.viewedBy, emptyList(), minValidTimestamp = pay.lastEditedAt)
+                                }
+                                pay.copy(viewedBy = mergedViews)
                             }.sortedWith(compareByDescending<Payment> { it.date }.thenByDescending { it.createdAt })
                             _payments.value = mergedPays
                             storage.savePayments(mergedPays)
@@ -10590,9 +11365,12 @@ class WaterPlantRepository private constructor(private val context: Context) {
                             val localExpById = _expenses.value.associateBy { it.id }
                             val mergedExps = list.map { exp ->
                                 val prev = localExpById[exp.id]
-                                if (prev != null && prev.viewedBy.isNotEmpty()) {
-                                    exp.copy(viewedBy = mergeViewEntries(prev.viewedBy, exp.viewedBy))
-                                } else exp
+                                val mergedViews = if (prev != null && prev.viewedBy.isNotEmpty()) {
+                                    mergeViewEntries(prev.viewedBy, exp.viewedBy, minValidTimestamp = exp.lastEditedAt)
+                                } else {
+                                    mergeViewEntries(exp.viewedBy, emptyList(), minValidTimestamp = exp.lastEditedAt)
+                                }
+                                exp.copy(viewedBy = mergedViews)
                             }
                             _expenses.value = mergedExps
                             storage.saveExpenses(mergedExps)
@@ -10809,6 +11587,21 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     },
                     markConnectedOnSuccess = true
                 )
+
+                if (hasPermission(AppModule.DELIVERIES, PermissionAction.VIEW)) {
+                    attachCollectionListener(
+                        db = db,
+                        collection = "customerOrders",
+                        clazz = CustomerOrder::class.java,
+                        currentLocalProvider = { _customerOrders.value },
+                        idExtractor = { it.id },
+                        onApplyList = { list ->
+                            _customerOrders.value = list.sortedByDescending { it.createdAt }
+                            storage.saveCustomerOrders(_customerOrders.value)
+                        },
+                        markConnectedOnSuccess = true
+                    )
+                }
 
                 if (hasPermission(AppModule.REFILL_BATCHES, PermissionAction.VIEW)) {
                     attachCollectionListener(
@@ -11402,6 +12195,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     _monthlyRecurringExpenses.value.forEach { if (it.id.isNotBlank()) syncDocument("monthlyRecurringExpenses", it.id, it) }
                     _monthlyOperationalCosts.value.forEach { if (it.id.isNotBlank()) syncDocument("monthlyOperationalCosts", it.id, it) }
                     _plantWorkers.value.forEach { if (it.id.isNotBlank()) syncDocument("plantWorkers", it.id, it) }
+                    _customerOrders.value.forEach { if (it.id.isNotBlank()) syncDocument("customerOrders", it.id, it) }
                     _cashClosings.value.forEach { if (it.id.isNotBlank()) syncDocument("cashClosings", it.id, it) }
                     _expenseCategories.value.forEach { if (it.id.isNotBlank()) syncDocument("expenseCategories", it.id, it) }
                     syncDocument("appSettings", currentAppSettingsDocId(), mapOf("isDarkMode" to _isDarkMode.value))
@@ -11638,6 +12432,9 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     }
                     _plantWorkers.value.forEach { if (it.id.isNotBlank()) syncDocument("plantWorkers", it.id, it) }
                 }
+                if (hasPermission(AppModule.DELIVERIES, PermissionAction.ADD) || hasPermission(AppModule.DELIVERIES, PermissionAction.EDIT)) {
+                    _customerOrders.value.forEach { if (it.id.isNotBlank()) syncDocument("customerOrders", it.id, it) }
+                }
                 if (hasPermission(AppModule.SETTINGS, PermissionAction.MANAGE)) {
                     syncDocument("appSettings", currentAppSettingsDocId(), mapOf("isDarkMode" to _isDarkMode.value))
                 }
@@ -11835,7 +12632,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
             bottleCostings = _bottleCostings.value,
             monthlyRecurringExpenses = _monthlyRecurringExpenses.value,
             monthlyOperationalCosts = _monthlyOperationalCosts.value,
-            plantWorkers = _plantWorkers.value
+            plantWorkers = _plantWorkers.value,
+            customerOrders = _customerOrders.value
         )
 
         val serialized = storage.serializeBackupData(preliminaryData)
@@ -11865,31 +12663,48 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     append("${snapshot.expenses.size} Exp)")
                 }
 
-                // Sync to Firebase Realtime Database if authenticated and online
+                // Sync GZIP-compressed backup to Firebase Realtime Database + lightweight backupsMeta index
                 var cloudStatus = "Local Storage Only"
                 val db = rtdb
-                if (db != null && isFirebaseSignedIn() && serializedJson.length <= 2_000_000) {
+                if (db != null && isFirebaseSignedIn() && serializedJson.length <= com.example.util.SparkStorageOptimizer.MAX_RAW_BACKUP_BYTES_FOR_CLOUD) {
                     try {
-                        val cloudDoc = mapOf(
-                            "backupId" to snapshot.metadata.backupId,
-                            "createdAt" to snapshot.metadata.createdAt,
-                            "timestampMs" to snapshot.metadata.timestampMs,
-                            "appVersion" to snapshot.metadata.appVersion,
-                            "creatorEmail" to snapshot.metadata.creatorEmail,
-                            "creatorName" to snapshot.metadata.creatorName,
-                            "backupType" to snapshot.metadata.backupType.name,
-                            "recordCounts" to snapshot.metadata.recordCounts,
-                            "totalRecords" to snapshot.metadata.totalRecords,
-                            "checksumSha256" to snapshot.metadata.checksumSha256,
-                            "storageLocation" to "Realtime DB & Local Storage",
-                            "notes" to snapshot.metadata.notes,
-                            "jsonPayload" to serializedJson
-                        )
-                        val securedDoc = buildRtdbPayload("backups", snapshot.metadata.backupId, cloudDoc)
-                        if (securedDoc != null) {
-                            rtdbDocRef(db, "backups", snapshot.metadata.backupId).setValue(securedDoc).await()
-                            cloudKnownDocKeys.add("backups|${snapshot.metadata.backupId}")
-                            cloudStatus = "Realtime DB & Local Storage"
+                        val compressedB64 = com.example.util.SparkStorageOptimizer.compressJsonToGzipBase64(serializedJson)
+                        if (compressedB64.length <= com.example.util.SparkStorageOptimizer.MAX_COMPRESSED_BACKUP_CHARS_FOR_CLOUD) {
+                            val metaFields = mapOf(
+                                "backupId" to snapshot.metadata.backupId,
+                                "createdAt" to snapshot.metadata.createdAt,
+                                "timestampMs" to snapshot.metadata.timestampMs,
+                                "appVersion" to snapshot.metadata.appVersion,
+                                "creatorEmail" to snapshot.metadata.creatorEmail,
+                                "creatorName" to snapshot.metadata.creatorName,
+                                "backupType" to snapshot.metadata.backupType.name,
+                                "recordCounts" to snapshot.metadata.recordCounts,
+                                "totalRecords" to snapshot.metadata.totalRecords,
+                                "checksumSha256" to snapshot.metadata.checksumSha256,
+                                "storageLocation" to "Realtime DB (GZIP) & Local Storage",
+                                "notes" to snapshot.metadata.notes,
+                                "compression" to com.example.util.SparkStorageOptimizer.COMPRESSION_GZIP_BASE64,
+                                "rawSizeBytes" to serializedJson.length,
+                                "compressedSizeBytes" to compressedB64.length
+                            )
+                            val cloudDoc = metaFields + mapOf("gzipPayload" to compressedB64)
+                            val securedDoc = buildRtdbPayload("backups", snapshot.metadata.backupId, cloudDoc)
+                            val securedMeta = buildRtdbPayload("backupsMeta", snapshot.metadata.backupId, metaFields)
+                            if (securedDoc != null) {
+                                rtdbDocRef(db, "backups", snapshot.metadata.backupId).setValue(securedDoc).await()
+                                if (securedMeta != null) {
+                                    rtdbDocRef(db, "backupsMeta", snapshot.metadata.backupId).setValue(securedMeta).await()
+                                }
+                                cloudKnownDocKeys.add("backups|${snapshot.metadata.backupId}")
+                                val savedPct = if (serializedJson.isNotEmpty()) {
+                                    ((1.0 - compressedB64.length.toDouble() / serializedJson.length.toDouble()) * 100.0).toInt().coerceIn(0, 99)
+                                } else 0
+                                cloudStatus = "Realtime DB (GZIP -$savedPct%) & Local"
+                                // Smart rolling cloud retention (keeps latest 7 in RTDB; local backups are untouched)
+                                pruneOldCloudBackupsInternal(db)
+                            }
+                        } else {
+                            cloudStatus = "Local Only (Exceeds Cloud Backup Limit)"
                         }
                     } catch (e: Exception) {
                         handleFirestoreError(e, OperationType.WRITE, "backups/${snapshot.metadata.backupId}")
@@ -11897,8 +12712,8 @@ class WaterPlantRepository private constructor(private val context: Context) {
                     }
                 } else if (!isFirebaseSignedIn()) {
                     cloudStatus = "Local Only (Google Sign-In Required)"
-                } else if (serializedJson.length > 2_000_000) {
-                    cloudStatus = "Local Only (Exceeds 2MB Cloud Backup Limit)"
+                } else if (serializedJson.length > com.example.util.SparkStorageOptimizer.MAX_RAW_BACKUP_BYTES_FOR_CLOUD) {
+                    cloudStatus = "Local Only (Exceeds Cloud Backup Limit)"
                 }
 
                 val historyRecord = BackupHistoryRecord(
@@ -11973,28 +12788,39 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
                 var cloudStatus = "Local Storage Only"
                 val db = rtdb
-                if (db != null && isFirebaseSignedIn() && serializedJson.length <= 2_000_000) {
+                if (db != null && isFirebaseSignedIn() && serializedJson.length <= com.example.util.SparkStorageOptimizer.MAX_RAW_BACKUP_BYTES_FOR_CLOUD) {
                     try {
-                        val cloudDoc = mapOf(
-                            "backupId" to snapshot.metadata.backupId,
-                            "createdAt" to snapshot.metadata.createdAt,
-                            "timestampMs" to snapshot.metadata.timestampMs,
-                            "appVersion" to snapshot.metadata.appVersion,
-                            "creatorEmail" to snapshot.metadata.creatorEmail,
-                            "creatorName" to snapshot.metadata.creatorName,
-                            "backupType" to snapshot.metadata.backupType.name,
-                            "recordCounts" to snapshot.metadata.recordCounts,
-                            "totalRecords" to snapshot.metadata.totalRecords,
-                            "checksumSha256" to snapshot.metadata.checksumSha256,
-                            "storageLocation" to "Realtime DB & Local Storage",
-                            "notes" to "Daily automated schedule",
-                            "jsonPayload" to serializedJson
-                        )
-                        val securedDoc = buildRtdbPayload("backups", snapshot.metadata.backupId, cloudDoc)
-                        if (securedDoc != null) {
-                            rtdbDocRef(db, "backups", snapshot.metadata.backupId).setValue(securedDoc).await()
-                            cloudKnownDocKeys.add("backups|${snapshot.metadata.backupId}")
-                            cloudStatus = "Realtime DB & Local Storage"
+                        val compressedB64 = com.example.util.SparkStorageOptimizer.compressJsonToGzipBase64(serializedJson)
+                        if (compressedB64.length <= com.example.util.SparkStorageOptimizer.MAX_COMPRESSED_BACKUP_CHARS_FOR_CLOUD) {
+                            val metaFields = mapOf(
+                                "backupId" to snapshot.metadata.backupId,
+                                "createdAt" to snapshot.metadata.createdAt,
+                                "timestampMs" to snapshot.metadata.timestampMs,
+                                "appVersion" to snapshot.metadata.appVersion,
+                                "creatorEmail" to snapshot.metadata.creatorEmail,
+                                "creatorName" to snapshot.metadata.creatorName,
+                                "backupType" to snapshot.metadata.backupType.name,
+                                "recordCounts" to snapshot.metadata.recordCounts,
+                                "totalRecords" to snapshot.metadata.totalRecords,
+                                "checksumSha256" to snapshot.metadata.checksumSha256,
+                                "storageLocation" to "Realtime DB (GZIP) & Local Storage",
+                                "notes" to "Daily automated schedule",
+                                "compression" to com.example.util.SparkStorageOptimizer.COMPRESSION_GZIP_BASE64,
+                                "rawSizeBytes" to serializedJson.length,
+                                "compressedSizeBytes" to compressedB64.length
+                            )
+                            val cloudDoc = metaFields + mapOf("gzipPayload" to compressedB64)
+                            val securedDoc = buildRtdbPayload("backups", snapshot.metadata.backupId, cloudDoc)
+                            val securedMeta = buildRtdbPayload("backupsMeta", snapshot.metadata.backupId, metaFields)
+                            if (securedDoc != null) {
+                                rtdbDocRef(db, "backups", snapshot.metadata.backupId).setValue(securedDoc).await()
+                                if (securedMeta != null) {
+                                    rtdbDocRef(db, "backupsMeta", snapshot.metadata.backupId).setValue(securedMeta).await()
+                                }
+                                cloudKnownDocKeys.add("backups|${snapshot.metadata.backupId}")
+                                cloudStatus = "Realtime DB (GZIP) & Local Storage"
+                                pruneOldCloudBackupsInternal(db)
+                            }
                         }
                     } catch (e: Exception) {
                         handleFirestoreError(e, OperationType.WRITE, "backups/${snapshot.metadata.backupId}")
@@ -12022,6 +12848,59 @@ class WaterPlantRepository private constructor(private val context: Context) {
             } catch (e: Exception) {
                 Log.e("WaterPlantRepo", "Daily auto backup error: ${e.message}", e)
             }
+        }
+    }
+
+    /**
+     * Safely trims excess older cloud backup snapshots beyond the rolling 7-backup window
+     * to keep Firebase Spark Free-Tier storage minimal. Never deletes live business data or local files.
+     */
+    private suspend fun pruneOldCloudBackupsInternal(db: FirebaseDatabase): Pair<Int, Long> {
+        return try {
+            val metaSnap = rtdbCollectionRef(db, "backupsMeta").get().await()
+            val sourceSnap = if (metaSnap.exists() && metaSnap.childrenCount > 0L) {
+                metaSnap
+            } else {
+                rtdbCollectionRef(db, "backups").get().await()
+            }
+            val pairs = mutableListOf<Pair<String, Long>>()
+            val typeMap = mutableMapOf<String, String>()
+            val sizeMap = mutableMapOf<String, Long>()
+            sourceSnap.children.forEach { snap ->
+                val id = snap.child("backupId").getValue(String::class.java)?.takeIf { it.isNotBlank() }
+                    ?: snap.key.orEmpty()
+                if (id.isNotBlank()) {
+                    val ts = (snap.child("timestampMs").value as? Number)?.toLong() ?: 0L
+                    val type = snap.child("backupType").getValue(String::class.java) ?: "MANUAL"
+                    val estSize = (snap.child("compressedSizeBytes").value as? Number)?.toLong()
+                        ?: (snap.child("jsonPayload").getValue(String::class.java)?.length?.toLong())
+                        ?: (snap.child("gzipPayload").getValue(String::class.java)?.length?.toLong())
+                        ?: 200_000L
+                    pairs.add(id to ts)
+                    typeMap[id] = type
+                    sizeMap[id] = estSize
+                }
+            }
+            val toPrune = com.example.util.SparkStorageOptimizer.selectCloudBackupIdsToPrune(pairs, typeMap)
+            var freedBytes = 0L
+            var removedCount = 0
+            toPrune.forEach { oldId ->
+                try {
+                    rtdbDocRef(db, "backups", oldId).removeValue().await()
+                    try {
+                        rtdbDocRef(db, "backupsMeta", oldId).removeValue().await()
+                    } catch (_: Exception) {
+                    }
+                    freedBytes += sizeMap[oldId] ?: 0L
+                    removedCount++
+                } catch (e: Exception) {
+                    Log.w("WaterPlantRepo", "Could not prune old cloud backup $oldId: ${e.message}")
+                }
+            }
+            removedCount to freedBytes
+        } catch (e: Exception) {
+            Log.w("WaterPlantRepo", "Cloud backup retention check skipped: ${e.message}")
+            0 to 0L
         }
     }
 
@@ -12171,6 +13050,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 if (backupData.monthlyRecurringExpenses.isNotEmpty()) _monthlyRecurringExpenses.value = backupData.monthlyRecurringExpenses
                 if (backupData.monthlyOperationalCosts.isNotEmpty()) _monthlyOperationalCosts.value = backupData.monthlyOperationalCosts
                 if (backupData.plantWorkers.isNotEmpty()) _plantWorkers.value = backupData.plantWorkers
+                if (backupData.customerOrders.isNotEmpty()) _customerOrders.value = backupData.customerOrders
 
                 // 3. Persist All Restored Collections to Local Storage
                 storage.saveCustomers(backupData.customers)
@@ -12198,6 +13078,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                 if (backupData.monthlyRecurringExpenses.isNotEmpty()) storage.saveMonthlyRecurringExpenses(backupData.monthlyRecurringExpenses)
                 if (backupData.monthlyOperationalCosts.isNotEmpty()) storage.saveMonthlyOperationalCosts(backupData.monthlyOperationalCosts)
                 if (backupData.plantWorkers.isNotEmpty()) storage.savePlantWorkers(backupData.plantWorkers)
+                if (backupData.customerOrders.isNotEmpty()) storage.saveCustomerOrders(backupData.customerOrders)
 
                 // 4. Synchronize ALL Restored Collections to Firebase Realtime Database
                 val db = rtdb
@@ -12234,6 +13115,7 @@ class WaterPlantRepository private constructor(private val context: Context) {
                             backupData.monthlyRecurringExpenses.forEach { if (it.id.isNotBlank()) syncDocument("monthlyRecurringExpenses", it.id, it) }
                             backupData.monthlyOperationalCosts.forEach { if (it.id.isNotBlank()) syncDocument("monthlyOperationalCosts", it.id, it) }
                             backupData.plantWorkers.forEach { if (it.id.isNotBlank()) syncDocument("plantWorkers", it.id, it) }
+                            backupData.customerOrders.forEach { if (it.id.isNotBlank()) syncDocument("customerOrders", it.id, it) }
                         }
                     } catch (e: Exception) {
                         Log.w("WaterPlantRepo", "Cloud post-restore sync notice: ${e.message}")
@@ -12289,54 +13171,68 @@ class WaterPlantRepository private constructor(private val context: Context) {
             return
         }
 
-        rtdbCollectionRef(db, "backups").get()
-            .addOnSuccessListener { querySnap ->
-                val list = querySnap.children.mapNotNull { snap ->
-                    rememberRtdbAccessMetadata("backups", snap)
-                    try {
-                        val backupId = snap.child("backupId").getValue(String::class.java) ?: snap.key.orEmpty()
-                        val createdAt = snap.child("createdAt").getValue(String::class.java) ?: ""
-                        val timestampMs = (snap.child("timestampMs").value as? Number)?.toLong() ?: 0L
-                        val appVersion = snap.child("appVersion").getValue(String::class.java) ?: "1.0"
-                        val creatorEmail = snap.child("creatorEmail").getValue(String::class.java) ?: ""
-                        val creatorName = snap.child("creatorName").getValue(String::class.java) ?: ""
-                        val bTypeName = snap.child("backupType").getValue(String::class.java) ?: "MANUAL"
-                        val bType = try { BackupType.valueOf(bTypeName) } catch (_: Exception) { BackupType.MANUAL }
-                        val totalRecords = (snap.child("totalRecords").value as? Number)?.toInt() ?: 0
-                        val checksum = snap.child("checksumSha256").getValue(String::class.java) ?: ""
-                        val notes = snap.child("notes").getValue(String::class.java) ?: ""
+        fun parseMetaSnapshot(querySnap: DataSnapshot): List<BackupMetadata> {
+            return querySnap.children.mapNotNull { snap ->
+                rememberRtdbAccessMetadata("backups", snap)
+                try {
+                    val backupId = snap.child("backupId").getValue(String::class.java) ?: snap.key.orEmpty()
+                    val createdAt = snap.child("createdAt").getValue(String::class.java) ?: ""
+                    val timestampMs = (snap.child("timestampMs").value as? Number)?.toLong() ?: 0L
+                    val appVersion = snap.child("appVersion").getValue(String::class.java) ?: "1.0"
+                    val creatorEmail = snap.child("creatorEmail").getValue(String::class.java) ?: ""
+                    val creatorName = snap.child("creatorName").getValue(String::class.java) ?: ""
+                    val bTypeName = snap.child("backupType").getValue(String::class.java) ?: "MANUAL"
+                    val bType = try { BackupType.valueOf(bTypeName) } catch (_: Exception) { BackupType.MANUAL }
+                    val totalRecords = (snap.child("totalRecords").value as? Number)?.toInt() ?: 0
+                    val checksum = snap.child("checksumSha256").getValue(String::class.java) ?: ""
+                    val notes = snap.child("notes").getValue(String::class.java) ?: ""
+                    val isCompressed = snap.child("compression").getValue(String::class.java) == com.example.util.SparkStorageOptimizer.COMPRESSION_GZIP_BASE64
 
-                        val counts = linkedMapOf<String, Int>()
-                        snap.child("recordCounts").children.forEach { c ->
-                            val k = c.key
-                            val v = (c.value as? Number)?.toInt()
-                            if (k != null && v != null) counts[k] = v
-                        }
-
-                        BackupMetadata(
-                            backupId = backupId,
-                            createdAt = createdAt,
-                            timestampMs = timestampMs,
-                            appVersion = appVersion,
-                            creatorEmail = creatorEmail,
-                            creatorName = creatorName,
-                            backupType = bType,
-                            recordCounts = counts,
-                            totalRecords = totalRecords,
-                            checksumSha256 = checksum,
-                            storageLocation = "Firebase Realtime DB",
-                            notes = notes
-                        )
-                    } catch (_: Exception) {
-                        null
+                    val counts = linkedMapOf<String, Int>()
+                    snap.child("recordCounts").children.forEach { c ->
+                        val k = c.key
+                        val v = (c.value as? Number)?.toInt()
+                        if (k != null && v != null) counts[k] = v
                     }
-                }.sortedByDescending { it.timestampMs }
 
-                onResult(list)
+                    BackupMetadata(
+                        backupId = backupId,
+                        createdAt = createdAt,
+                        timestampMs = timestampMs,
+                        appVersion = appVersion,
+                        creatorEmail = creatorEmail,
+                        creatorName = creatorName,
+                        backupType = bType,
+                        recordCounts = counts,
+                        totalRecords = totalRecords,
+                        checksumSha256 = checksum,
+                        storageLocation = if (isCompressed) "Firebase RTDB (GZIP)" else "Firebase Realtime DB",
+                        notes = notes
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            }.sortedByDescending { it.timestampMs }
+        }
+
+        // Bandwidth-optimized: read lightweight `backupsMeta` index (~2 KB) first; fallback to legacy `backups` only if empty
+        rtdbCollectionRef(db, "backupsMeta").get()
+            .addOnSuccessListener { metaSnap ->
+                if (metaSnap.exists() && metaSnap.childrenCount > 0L) {
+                    onResult(parseMetaSnapshot(metaSnap))
+                } else {
+                    rtdbCollectionRef(db, "backups").get()
+                        .addOnSuccessListener { legacySnap -> onResult(parseMetaSnapshot(legacySnap)) }
+                        .addOnFailureListener { onResult(emptyList()) }
+                }
             }
-            .addOnFailureListener { e ->
-                Log.w("WaterPlantRepo", "Error fetching cloud backups: ${e.message}")
-                onResult(emptyList())
+            .addOnFailureListener {
+                rtdbCollectionRef(db, "backups").get()
+                    .addOnSuccessListener { legacySnap -> onResult(parseMetaSnapshot(legacySnap)) }
+                    .addOnFailureListener { e ->
+                        Log.w("WaterPlantRepo", "Error fetching cloud backups: ${e.message}")
+                        onResult(emptyList())
+                    }
             }
     }
 
@@ -12349,17 +13245,237 @@ class WaterPlantRepository private constructor(private val context: Context) {
 
         rtdbDocRef(db, "backups", backupId).get()
             .addOnSuccessListener { snap ->
-                val payload = snap.child("jsonPayload").getValue(String::class.java)
-                if (!payload.isNullOrBlank()) {
-                    val data = storage.deserializeBackupData(payload)
-                    onResult(data)
-                } else {
+                try {
+                    val gzipPayload = snap.child("gzipPayload").getValue(String::class.java)
+                    val rawPayload = if (!gzipPayload.isNullOrBlank()) {
+                        com.example.util.SparkStorageOptimizer.decompressGzipBase64(gzipPayload)
+                    } else {
+                        snap.child("jsonPayload").getValue(String::class.java)
+                    }
+                    if (!rawPayload.isNullOrBlank()) {
+                        val data = storage.deserializeBackupData(rawPayload)
+                        onResult(data)
+                    } else {
+                        onResult(null)
+                    }
+                } catch (e: Exception) {
+                    Log.e("WaterPlantRepo", "Failed to decode cloud backup $backupId: ${e.message}", e)
                     onResult(null)
                 }
             }
             .addOnFailureListener {
                 onResult(null)
             }
+    }
+
+    /**
+     * Computes a live, transparent Firebase Spark Free-Tier Storage Health Report using
+     * actual local collection sizes and lean cloud estimates (0 network calls needed).
+     */
+    fun computeSparkStorageHealthReport(): com.example.util.SparkStorageHealthReport {
+        val categories = listOf(
+            com.example.util.SparkStorageCategoryMetric(
+                key = "deliveries_invoices",
+                label = "Deliveries, Orders & Invoices",
+                urduLabel = "ڈلیوریز، آرڈرز اور بل",
+                recordCount = _deliveries.value.size + _invoices.value.size + _customerOrders.value.size,
+                estimatedBytes = (_deliveries.value.size * 520L) + (_invoices.value.size * 340L) + (_customerOrders.value.size * 360L)
+            ),
+            com.example.util.SparkStorageCategoryMetric(
+                key = "customers_rates",
+                label = "Customers, Rates & Bottles",
+                urduLabel = "کسٹمرز، ریٹس اور ڈپازٹ",
+                recordCount = _customers.value.size + _customerRates.value.size + _customerAllocations.value.size + _securityDeposits.value.size,
+                estimatedBytes = (_customers.value.size * 380L) + (_customerRates.value.size * 180L) + (_customerAllocations.value.size * 200L) + (_securityDeposits.value.size * 220L)
+            ),
+            com.example.util.SparkStorageCategoryMetric(
+                key = "payments_closings",
+                label = "Payments & Cash Closings",
+                urduLabel = "ادائیگیاں اور کیش کلوزنگ",
+                recordCount = _payments.value.size + _cashClosings.value.size,
+                estimatedBytes = (_payments.value.size * 340L) + (_cashClosings.value.size * 420L)
+            ),
+            com.example.util.SparkStorageCategoryMetric(
+                key = "expenses_costing",
+                label = "Expenses & Costing",
+                urduLabel = "اخراجات اور کاسٹنگ",
+                recordCount = _expenses.value.size + _bottleCostings.value.size + _monthlyOperationalCosts.value.size + _expenseCategories.value.size,
+                estimatedBytes = (_expenses.value.size * 380L) + (_bottleCostings.value.size * 320L) + (_monthlyOperationalCosts.value.size * 260L) + (_expenseCategories.value.size * 160L)
+            ),
+            com.example.util.SparkStorageCategoryMetric(
+                key = "stock_movements",
+                label = "Stock, Materials & Movements",
+                urduLabel = "اسٹاک، میٹیریل اور ریکارڈ",
+                recordCount = _inventory.value.size + _bottleSizes.value.size + _bottleMovements.value.size + _bottlePurchases.value.size + _bottleRefills.value.size + _bottleIssueSales.value.size + _factoryMaterials.value.size + _materialTransactions.value.size + _roPlantItems.value.size + _roTransactions.value.size,
+                estimatedBytes = ((_inventory.value.size + _bottleSizes.value.size + _factoryMaterials.value.size + _roPlantItems.value.size) * 280L) +
+                    ((_bottleMovements.value.size + _bottlePurchases.value.size + _bottleRefills.value.size + _bottleIssueSales.value.size + _materialTransactions.value.size + _roTransactions.value.size) * 260L)
+            ),
+            com.example.util.SparkStorageCategoryMetric(
+                key = "staff_audit_views",
+                label = "Staff, Audit Logs & Seen Receipts",
+                urduLabel = "اسٹاف، آڈٹ اور سین ریکارڈ",
+                recordCount = _userAccounts.value.size + _plantWorkers.value.size + _auditLogs.value.size + _transactionViews.value.size,
+                estimatedBytes = (_userAccounts.value.size * 650L) + (_plantWorkers.value.size * 320L) + (_auditLogs.value.size * 320L) + (_transactionViews.value.size * 180L)
+            )
+        )
+
+        val liveBytes = categories.sumOf { it.estimatedBytes }
+        // Compressed cloud backups average ~15% of raw JSON size, capped at 7 rolling snapshots
+        val cloudBackupCount = _backupHistory.value.count {
+            it.status == "SUCCESS" && it.destination.contains("Realtime DB", ignoreCase = true)
+        }.coerceAtMost(com.example.util.SparkStorageOptimizer.MAX_CLOUD_BACKUPS_TO_KEEP)
+        val estimatedSingleCompressedBackup = ((liveBytes * 0.22).toLong()).coerceAtLeast(18_000L)
+        val estimatedCloudBackupsBytes = cloudBackupCount * estimatedSingleCompressedBackup
+
+        // Estimate daily business transaction rate from last 30 days (with safe conservative floor)
+        val thirtyDaysAgo = System.currentTimeMillis() - (30L * 24L * 60L * 60L * 1000L)
+        val recentTxCount = _deliveries.value.count { it.createdAt >= thirtyDaysAgo } +
+            _payments.value.count { it.createdAt >= thirtyDaysAgo } +
+            _expenses.value.count { it.createdAt >= thirtyDaysAgo }
+        val dailyRate = (recentTxCount / 30.0).coerceAtLeast(12.0)
+
+        return com.example.util.SparkStorageOptimizer.buildStorageHealthReport(
+            categories = categories,
+            cloudBackupCount = cloudBackupCount,
+            estimatedCloudBackupsBytes = estimatedCloudBackupsBytes,
+            dailyBusinessTxRate = dailyRate
+        )
+    }
+
+    /**
+     * One-tap ZERO-DATA-LOSS Cloud Space Optimizer (Admin only):
+     * 1. Converts any legacy uncompressed cloud backups in RTDB to lossless GZIP-compressed format
+     *    (verifying exact round-trip integrity before updating).
+     * 2. Populates the lightweight `backupsMeta` index so opening Restore tab uses ~2 KB instead of MBs.
+     * 3. Prunes redundant older cloud backup copies beyond the latest 7 rolling snapshots
+     *    (NEVER touches local backup files or ANY live business data!).
+     * 4. Trims old `recentAlerts` cache entries beyond the latest 25.
+     */
+    fun optimizeCloudStorageSafely(onResult: (com.example.util.CloudOptimizationResult) -> Unit) {
+        if (_currentUser.value.role != UserRole.ADMIN) {
+            onResult(com.example.util.CloudOptimizationResult(false, "Only Administrator can optimize cloud storage."))
+            return
+        }
+        val db = rtdb
+        if (db == null || !isFirebaseSignedIn()) {
+            onResult(com.example.util.CloudOptimizationResult(false, "Please sign in with Google while online to optimize cloud storage."))
+            return
+        }
+
+        scope.launch {
+            try {
+                var compressedCount = 0
+                var savedBytes = 0L
+
+                // 1. Inspect existing cloud backups: lossless-compress legacy uncompressed ones & populate backupsMeta
+                val backupsSnap = rtdbCollectionRef(db, "backups").get().await()
+                backupsSnap.children.forEach { snap ->
+                    val backupId = snap.child("backupId").getValue(String::class.java)?.takeIf { it.isNotBlank() }
+                        ?: snap.key.orEmpty()
+                    if (backupId.isBlank()) return@forEach
+
+                    val existingGzip = snap.child("gzipPayload").getValue(String::class.java)
+                    val existingRaw = snap.child("jsonPayload").getValue(String::class.java)
+
+                    val metaMap = linkedMapOf<String, Any?>(
+                        "backupId" to backupId,
+                        "createdAt" to (snap.child("createdAt").getValue(String::class.java) ?: ""),
+                        "timestampMs" to ((snap.child("timestampMs").value as? Number)?.toLong() ?: 0L),
+                        "appVersion" to (snap.child("appVersion").getValue(String::class.java) ?: "1.0"),
+                        "creatorEmail" to (snap.child("creatorEmail").getValue(String::class.java) ?: ""),
+                        "creatorName" to (snap.child("creatorName").getValue(String::class.java) ?: ""),
+                        "backupType" to (snap.child("backupType").getValue(String::class.java) ?: "MANUAL"),
+                        "totalRecords" to ((snap.child("totalRecords").value as? Number)?.toInt() ?: 0),
+                        "checksumSha256" to (snap.child("checksumSha256").getValue(String::class.java) ?: ""),
+                        "notes" to (snap.child("notes").getValue(String::class.java) ?: ""),
+                        "storageLocation" to "Realtime DB (GZIP) & Local Storage"
+                    )
+                    val countsMap = linkedMapOf<String, Int>()
+                    snap.child("recordCounts").children.forEach { c ->
+                        val k = c.key
+                        val v = (c.value as? Number)?.toInt()
+                        if (k != null && v != null) countsMap[k] = v
+                    }
+                    if (countsMap.isNotEmpty()) metaMap["recordCounts"] = countsMap
+
+                    if (existingGzip.isNullOrBlank() && !existingRaw.isNullOrBlank()) {
+                        val compressed = com.example.util.SparkStorageOptimizer.compressJsonToGzipBase64(existingRaw)
+                        val verified = com.example.util.SparkStorageOptimizer.decompressGzipBase64(compressed)
+                        if (verified == existingRaw && compressed.length < existingRaw.length) {
+                            metaMap["compression"] = com.example.util.SparkStorageOptimizer.COMPRESSION_GZIP_BASE64
+                            metaMap["rawSizeBytes"] = existingRaw.length
+                            metaMap["compressedSizeBytes"] = compressed.length
+                            val upgradedDoc = metaMap + mapOf("gzipPayload" to compressed)
+                            val securedDoc = buildRtdbPayload("backups", backupId, upgradedDoc)
+                            if (securedDoc != null) {
+                                rtdbDocRef(db, "backups", backupId).setValue(securedDoc).await()
+                                savedBytes += (existingRaw.length - compressed.length).toLong()
+                                compressedCount++
+                            }
+                        }
+                    } else if (!existingGzip.isNullOrBlank()) {
+                        metaMap["compression"] = com.example.util.SparkStorageOptimizer.COMPRESSION_GZIP_BASE64
+                        metaMap["compressedSizeBytes"] = existingGzip.length
+                    }
+
+                    val securedMeta = buildRtdbPayload("backupsMeta", backupId, metaMap)
+                    if (securedMeta != null) {
+                        rtdbDocRef(db, "backupsMeta", backupId).setValue(securedMeta).await()
+                    }
+                }
+
+                // 2. Apply safe 7-backup rolling cloud retention (local backups untouched)
+                val (prunedCount, prunedBytes) = pruneOldCloudBackupsInternal(db)
+                savedBytes += prunedBytes
+
+                // 3. Trim recentAlerts cache beyond latest 25
+                var alertsTrimmed = 0
+                try {
+                    val alertsRef = rtdbCollectionRef(db, "recentAlerts")
+                    val alertsSnap = alertsRef.get().await()
+                    if (alertsSnap.childrenCount > com.example.util.SparkStorageOptimizer.MAX_RECENT_ALERTS_TO_KEEP) {
+                        val entries = alertsSnap.children.mapNotNull { ch ->
+                            val k = ch.key ?: return@mapNotNull null
+                            val ts = (ch.child("createdAt").value as? Number)?.toLong()
+                                ?: RtdbSyncHelper.extractUpdatedAtMillis(ch)
+                            k to ts
+                        }
+                        val toDrop = com.example.util.SparkStorageOptimizer.selectRecentAlertKeysToPrune(entries)
+                        toDrop.forEach { oldKey ->
+                            alertsRef.child(oldKey).removeValue().await()
+                            alertsTrimmed++
+                            savedBytes += 220L
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+
+                val savedLabel = com.example.util.SparkStorageOptimizer.formatBytesCompact(savedBytes)
+                val summaryMsg = if (savedBytes > 0L || compressedCount > 0 || prunedCount > 0 || alertsTrimmed > 0) {
+                    "Cloud optimized safely (0 data loss): $compressedCount compressed, $prunedCount old cloud copies pruned, ~$savedLabel freed!"
+                } else {
+                    "Your cloud storage is already 100% optimized for Firebase Spark Free Tier (0 data loss)!"
+                }
+                onResult(
+                    com.example.util.CloudOptimizationResult(
+                        success = true,
+                        message = summaryMsg,
+                        backupsCompressed = compressedCount,
+                        surplusCloudBackupsRemoved = prunedCount,
+                        oldAlertsTrimmed = alertsTrimmed,
+                        bytesSavedEstimate = savedBytes
+                    )
+                )
+            } catch (e: Exception) {
+                Log.w("WaterPlantRepo", "Safe cloud optimization failed: ${e.message}")
+                onResult(
+                    com.example.util.CloudOptimizationResult(
+                        success = false,
+                        message = "Optimization could not finish: ${e.message ?: "Check internet connection"}"
+                    )
+                )
+            }
+        }
     }
 
     fun exportLocalBackupFile(backupId: String): File? {
@@ -12552,9 +13668,15 @@ class WaterPlantRepository private constructor(private val context: Context) {
     // =========================================================================
 
     fun updateAiSettings(transform: (AiSettings) -> AiSettings) {
-        val updated = transform(_aiSettings.value)
+        val previous = _aiSettings.value
+        val updated = transform(previous)
         _aiSettings.value = updated
         storage.saveAiSettings(updated)
+        if (updated.dailyClosingReminderHour != previous.dailyClosingReminderHour ||
+            updated.dailyClosingReminderMinute != previous.dailyClosingReminderMinute
+        ) {
+            com.example.util.CashClosingReminderScheduler.scheduleDailyReminder(context.applicationContext)
+        }
     }
 
     fun updateGestureSettings(transform: (GestureShortcutSettings) -> GestureShortcutSettings) {

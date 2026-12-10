@@ -673,7 +673,7 @@ fun UnifiedBottleSizeCard(
                             }
                         }
                         Text(
-                            text = "${size.capacityLitres}L • ${size.uom} • Refill Rs.${size.defaultRefillPrice.toInt()} • Cost Rs.${size.latestPurchaseRate.toInt()}",
+                            text = "${size.capacityLitres}L • ${size.uom} • Cost Rs.${size.latestPurchaseRate.toInt()}",
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = TextSecondaryDark,
@@ -1951,9 +1951,7 @@ fun BottleSizeFormDialog(
             else BottleUsageType.MULTIPLE_TIME
         )
     }
-    var fillingPrice by remember { mutableStateOf(existingSize?.defaultRefillPrice?.takeIf { it > 0 }?.toInt()?.toString() ?: "") }
     var purchaseCost by remember { mutableStateOf(existingSize?.latestPurchaseRate?.takeIf { it > 0 }?.toInt()?.toString() ?: "") }
-    var securityDeposit by remember { mutableStateOf(existingSize?.depositAmount?.takeIf { it > 0 }?.toInt()?.toString() ?: "") }
     var uom by remember { mutableStateOf(existingSize?.uom?.ifBlank { "Bottle" } ?: "Bottle") }
     val categoryOptions = remember(categories) {
         categories.map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase() }
@@ -1974,7 +1972,7 @@ fun BottleSizeFormDialog(
             uom != existingSize?.uom ||
             categoryName != existingSize?.categoryName
     } else {
-        bottleName.isNotBlank() || capacity.isNotBlank() || fillingPrice.isNotBlank() || purchaseCost.isNotBlank()
+        bottleName.isNotBlank() || capacity.isNotBlank() || purchaseCost.isNotBlank()
     }
 
     MobileFormDialog(
@@ -1990,15 +1988,17 @@ fun BottleSizeFormDialog(
                 onClick = {
                     val cleanName = bottleName.trim()
                     val capVal = capacity.toDoubleOrNull() ?: 0.0
-                    val fillVal = fillingPrice.toDoubleOrNull() ?: 0.0
                     val purVal = purchaseCost.toDoubleOrNull() ?: 0.0
-                    val depVal = securityDeposit.toDoubleOrNull() ?: 0.0
                     val cleanUom = uom.trim().ifBlank { "Bottle" }
+                    // Refill Price is managed in Costing tab; Security Deposit is collected in Customers tab.
+                    // Preserve existing values on edit so nothing is lost.
+                    val preservedRefill = existingSize?.defaultRefillPrice ?: 0.0
+                    val preservedDeposit = existingSize?.depositAmount ?: 0.0
 
                     when {
                         cleanName.isEmpty() -> errorMsg = "Bottle Name is required."
                         capVal <= 0.0 -> errorMsg = "Enter valid Capacity in Litres."
-                        else -> onSave(cleanName, capVal, usageType, fillVal, purVal, depVal, cleanUom, categoryName.trim())
+                        else -> onSave(cleanName, capVal, usageType, preservedRefill, purVal, preservedDeposit, cleanUom, categoryName.trim())
                     }
                 },
                 colors = waterPrimaryButtonColors(),
@@ -2033,36 +2033,15 @@ fun BottleSizeFormDialog(
             )
         }
 
-        // Row 2: Refill Price + Purchase Cost
+        // Row 2: Purchase Cost + UOM
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            CompactFormTextField(
-                value = fillingPrice,
-                onValueChange = { fillingPrice = it },
-                label = "Refill Price (Rs.)",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.weight(1f)
-            )
             CompactFormTextField(
                 value = purchaseCost,
                 onValueChange = { purchaseCost = it },
                 label = "Purchase Cost (Rs.)",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // Row 3: Security Deposit + UOM
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            CompactFormTextField(
-                value = securityDeposit,
-                onValueChange = { securityDeposit = it },
-                label = "Deposit (Rs.)",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.weight(1f)
             )
@@ -2074,7 +2053,7 @@ fun BottleSizeFormDialog(
             )
         }
 
-        // Row 4: Usage Type + Category (aligned side-by-side dropdowns)
+        // Row 3: Usage Type + Category (aligned side-by-side dropdowns)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)

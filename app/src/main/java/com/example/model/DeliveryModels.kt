@@ -77,7 +77,9 @@ data class Delivery(
     val lastEditedByUid: String = "",
     val lastEditNote: String = "",
     val editHistory: List<RecordEditHistoryEntry> = emptyList(),
-    val viewedBy: List<RecordViewEntry> = emptyList()
+    val viewedBy: List<RecordViewEntry> = emptyList(),
+    val linkedOrderId: String = "",
+    val linkedOrderNumber: String = ""
 )
 
 enum class DeliveryPackagingUnit(
@@ -206,4 +208,47 @@ fun aggregateDeliveredBottlesBySize(
 
     return totals.values.toList()
 }
+
+enum class CustomerOrderStatus(val label: String, val urduLabel: String) {
+    PENDING("Pending", "زیرِ التوا"),
+    PARTIAL("Half Delivered", "جزوی ڈیلیور"),
+    COMPLETED("Delivered", "مکمل ڈیلیور"),
+    CANCELLED("Cancelled", "منسوخ")
+}
+
+data class CustomerOrderItem(
+    val bottleSizeId: String = "",
+    val variantId: String = "",
+    val packSize: Int = 1,
+    val rateKey: String = "",
+    val bottleName: String = "",
+    val orderedQty: Int = 1,
+    val deliveredQty: Int = 0
+) {
+    fun remainingQty(): Int = (orderedQty - deliveredQty).coerceAtLeast(0)
+}
+
+data class CustomerOrder(
+    val id: String = "",
+    val orderNumber: String = "",
+    val customerId: String = "",
+    val customerName: String = "",
+    val customerPhone: String = "",
+    val customerArea: String = "",
+    val customerAddress: String = "",
+    val deliveryDate: String = "", // YYYY-MM-DD
+    val items: List<CustomerOrderItem> = emptyList(),
+    val deliveryInstruction: String = "",
+    val status: CustomerOrderStatus = CustomerOrderStatus.PENDING,
+    val linkedDeliveryIds: List<String> = emptyList(),
+    val createdBy: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    fun totalOrderedQty(): Int = items.sumOf { it.orderedQty }
+    fun totalDeliveredQty(): Int = items.sumOf { it.deliveredQty }
+    fun totalRemainingQty(): Int = items.sumOf { it.remainingQty() }
+    fun isOpen(): Boolean = status == CustomerOrderStatus.PENDING || status == CustomerOrderStatus.PARTIAL
+}
+
 

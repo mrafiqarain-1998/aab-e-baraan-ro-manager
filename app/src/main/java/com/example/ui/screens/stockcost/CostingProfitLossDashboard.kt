@@ -1,6 +1,9 @@
 package com.example.ui.screens.stockcost
 
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -46,6 +49,7 @@ fun CostingProfitLossDashboard(
 ) {
     val context = LocalContext.current
     val todayStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    var isBreakdownExpanded by remember { mutableStateOf(false) }
     var showOpBreakdown by remember { mutableStateOf(true) }
 
     fun shiftDate(step: Int) {
@@ -313,34 +317,91 @@ fun CostingProfitLossDashboard(
                 )
             }
 
-            // Detailed Financial Breakdown Card
+            // Detailed Financial Breakdown Card (Collapsed / Wrapped by default — tap to view details)
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = Color(0xFFF8FAFC),
-                border = BorderStroke(1.dp, BorderLight),
-                modifier = Modifier.fillMaxWidth()
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isBreakdownExpanded) WaterAqua.copy(alpha = 0.55f) else BorderLight
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("detailed_breakdown_card")
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    Text(
-                        text = "Detailed Financial Breakdown (${selectedPeriod.label})",
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 11.5.sp,
-                        color = WaterNavyPrimary
-                    )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isBreakdownExpanded = !isBreakdownExpanded }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("toggle_detailed_breakdown_btn"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ReceiptLong,
+                                contentDescription = null,
+                                tint = WaterNavyPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Detailed Financial Breakdown (${selectedPeriod.label})",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.5.sp,
+                                color = WaterNavyPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (isBreakdownExpanded) "Hide" else "View",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = WaterBlueDeep
+                            )
+                            Icon(
+                                imageVector = if (isBreakdownExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (isBreakdownExpanded) "Collapse Detailed Breakdown" else "Expand Detailed Breakdown",
+                                tint = WaterNavyPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
 
-                    // Sales & Collections Block
-                    ReportRow(
-                        label = "Sales Revenue (${report.totalDeliveries} deliveries)",
-                        value = "Rs. ${formatPnlAmount(report.totalSalesRevenue)}",
-                        isPositive = true
-                    )
-                    ReportRow(
-                        label = "Received Payments (Cash & Online)",
-                        value = "Rs. ${formatPnlAmount(report.receivedPayments)}"
-                    )
+                    AnimatedVisibility(
+                        visible = isBreakdownExpanded,
+                        enter = expandVertically(),
+                        exit = shrinkVertically()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                                .testTag("detailed_breakdown_content"),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            HorizontalDivider(color = BorderLight)
+
+                            // Sales & Collections Block
+                            ReportRow(
+                                label = "Sales Revenue (${report.totalDeliveries} deliveries)",
+                                value = "Rs. ${formatPnlAmount(report.totalSalesRevenue)}",
+                                isPositive = true
+                            )
+                            ReportRow(
+                                label = "Received Payments (Cash & Online)",
+                                value = "Rs. ${formatPnlAmount(report.receivedPayments)}"
+                            )
                     if (report.outstandingSalesAmount > 0.0) {
                         ReportRow(
                             label = "Pending Receivable Balance",
@@ -460,18 +521,20 @@ fun CostingProfitLossDashboard(
 
                     HorizontalDivider(color = Color(0xFFE2E8F0))
 
-                    ReportRow(
-                        label = "Total Period Cost",
-                        value = "Rs. ${formatPnlAmount(report.totalCost)}",
-                        isBold = true
-                    )
-                    ReportRow(
-                        label = if (isProfit) "Final Net Profit (${selectedPeriod.label})" else "Final Net Loss (${selectedPeriod.label})",
-                        value = "${if (isProfit) "+" else "-"}Rs. ${formatPnlAmount(abs(report.netProfitOrLoss))}",
-                        isBold = true,
-                        isPositive = isProfit,
-                        isAlert = !isProfit
-                    )
+                            ReportRow(
+                                label = "Total Period Cost",
+                                value = "Rs. ${formatPnlAmount(report.totalCost)}",
+                                isBold = true
+                            )
+                            ReportRow(
+                                label = if (isProfit) "Final Net Profit (${selectedPeriod.label})" else "Final Net Loss (${selectedPeriod.label})",
+                                value = "${if (isProfit) "+" else "-"}Rs. ${formatPnlAmount(abs(report.netProfitOrLoss))}",
+                                isBold = true,
+                                isPositive = isProfit,
+                                isAlert = !isProfit
+                            )
+                        }
+                    }
                 }
             }
 

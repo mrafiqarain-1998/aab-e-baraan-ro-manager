@@ -607,7 +607,91 @@ fun DashboardScreen(
             }
         }
 
-        // Bottle Delivery Total by Size for Selected Period (e.g. 19L: 50 bottles, 6L: 50 bottles, 500ml: 10 packets)
+        // 2.5 Quick Action Grid (Filtered by RBAC permissions — placed BEFORE Delivered Bottles by Size)
+        val canQuickDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)
+        val canQuickPayment = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.ADD)
+        val canQuickExpense = viewModel.hasPermission(AppModule.EXPENSES, PermissionAction.ADD)
+        val canQuickClosing = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.MANAGE) || canQuickPayment
+        val canQuickApprovals = canApproveAnything
+        if (canQuickDelivery || canQuickPayment || canQuickExpense || canQuickClosing || canQuickApprovals) {
+            item {
+                SectionHeader(
+                    title = "Quick Actions (فوری ایکشن)",
+                    urduTitle = "کم وقت میں اندراج کریں"
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_quick_actions_row"),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (canQuickDelivery) {
+                        QuickActionButton(
+                            icon = Icons.Default.LocalShipping,
+                            title = "Delivery",
+                            urdu = "ڈیلیوری",
+                            color = WaterNavyPrimary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_delivery"),
+                            onClick = onNavigateToNewDelivery
+                        )
+                    }
+                    if (canQuickPayment) {
+                        QuickActionButton(
+                            icon = Icons.Default.PriceCheck,
+                            title = "Receive",
+                            urdu = "وصولی",
+                            color = SuccessGreen,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_payment"),
+                            onClick = onNavigateToReceivePayment
+                        )
+                    }
+                    if (canQuickExpense) {
+                        QuickActionButton(
+                            icon = Icons.Default.ReceiptLong,
+                            title = "Expense",
+                            urdu = "اخراجات",
+                            color = ErrorRed,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_expense"),
+                            onClick = { showAddExpenseDialog = true }
+                        )
+                    }
+                    if (canQuickClosing) {
+                        QuickActionButton(
+                            icon = Icons.Default.PointOfSale,
+                            title = "Closing",
+                            urdu = "بندش",
+                            color = WaterAqua,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_closing"),
+                            onClick = onNavigateToCashClosing
+                        )
+                    }
+                    if (canQuickApprovals) {
+                        QuickActionButton(
+                            icon = Icons.Default.FactCheck,
+                            title = "Approvals",
+                            urdu = "منظوریاں",
+                            color = WarningOrange,
+                            badgeCount = totalPendingApprovals,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_approvals"),
+                            onClick = onNavigateToApprovals
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Bottle Delivery Total by Size for Selected Period (e.g. 19L: 50 bottles, 6L: 50 bottles, 500ml: 10 packets)
         item {
             Card(
                 shape = RoundedCornerShape(12.dp),
@@ -730,90 +814,6 @@ fun DashboardScreen(
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        // 3. Quick Action Grid (Filtered by RBAC permissions — 5 aligned tabs on ONE single line for Admin)
-        val canQuickDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)
-        val canQuickPayment = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.ADD)
-        val canQuickExpense = viewModel.hasPermission(AppModule.EXPENSES, PermissionAction.ADD)
-        val canQuickClosing = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.MANAGE) || canQuickPayment
-        val canQuickApprovals = canApproveAnything
-        if (canQuickDelivery || canQuickPayment || canQuickExpense || canQuickClosing || canQuickApprovals) {
-            item {
-                SectionHeader(
-                    title = "Quick Actions (فوری ایکشن)",
-                    urduTitle = "کم وقت میں اندراج کریں"
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dashboard_quick_actions_row"),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (canQuickDelivery) {
-                        QuickActionButton(
-                            icon = Icons.Default.LocalShipping,
-                            title = "Delivery",
-                            urdu = "ڈیلیوری",
-                            color = WaterNavyPrimary,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_action_delivery"),
-                            onClick = onNavigateToNewDelivery
-                        )
-                    }
-                    if (canQuickPayment) {
-                        QuickActionButton(
-                            icon = Icons.Default.PriceCheck,
-                            title = "Receive",
-                            urdu = "وصولی",
-                            color = SuccessGreen,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_action_payment"),
-                            onClick = onNavigateToReceivePayment
-                        )
-                    }
-                    if (canQuickExpense) {
-                        QuickActionButton(
-                            icon = Icons.Default.ReceiptLong,
-                            title = "Expense",
-                            urdu = "اخراجات",
-                            color = ErrorRed,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_action_expense"),
-                            onClick = { showAddExpenseDialog = true }
-                        )
-                    }
-                    if (canQuickClosing) {
-                        QuickActionButton(
-                            icon = Icons.Default.PointOfSale,
-                            title = "Closing",
-                            urdu = "بندش",
-                            color = WaterAqua,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_action_closing"),
-                            onClick = onNavigateToCashClosing
-                        )
-                    }
-                    if (canQuickApprovals) {
-                        QuickActionButton(
-                            icon = Icons.Default.FactCheck,
-                            title = "Approvals",
-                            urdu = "منظوریاں",
-                            color = WarningOrange,
-                            badgeCount = totalPendingApprovals,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_action_approvals"),
-                            onClick = onNavigateToApprovals
-                        )
                     }
                 }
             }

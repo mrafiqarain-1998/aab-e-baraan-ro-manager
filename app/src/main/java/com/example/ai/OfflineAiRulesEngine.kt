@@ -113,40 +113,44 @@ object OfflineAiRulesEngine {
         val settings = input.settings
 
         // 1A. Daily Cash Closing Reminder ("Aj ka hisaab")
+        // STRICT TIME CHECK: Never alert before the configured daily closing reminder time!
         val todayClosing = input.cashClosings.firstOrNull { it.date == today }
-        val todayHasActivity = input.deliveries.any { it.date == today } ||
+        val todayHasActivity = input.deliveries.any { it.date == today && it.status != DeliveryStatus.CANCELLED } ||
             input.payments.any { it.date == today } ||
             input.expenses.any { it.date == today }
         val pastReminderTime = input.currentHourOfDay > settings.dailyClosingReminderHour ||
             (input.currentHourOfDay == settings.dailyClosingReminderHour &&
                 input.currentMinuteOfHour >= settings.dailyClosingReminderMinute)
 
-        if (todayClosing == null && (pastReminderTime || todayHasActivity)) {
+        if (todayClosing == null && pastReminderTime) {
             val expectedCash = input.todayCashSummary.expectedClosingCash.toInt()
-            val reminderTimeText = String.format(
-                Locale.US,
-                "%02d:%02d",
+            val reminderTimeText = formatHourMinute12h(
                 settings.dailyClosingReminderHour,
                 settings.dailyClosingReminderMinute
             )
+            val severity = if (todayHasActivity || expectedCash > 0) {
+                AiAlertSeverity.AUDIT_WARNING
+            } else {
+                AiAlertSeverity.SUGGESTION
+            }
             out += AiAlertItem(
                 id = "acc_closing_reminder_$today",
                 ruleKey = "daily_cash_closing_reminder",
                 role = AiRole.ACCOUNTANT,
-                severity = if (pastReminderTime) AiAlertSeverity.AUDIT_WARNING else AiAlertSeverity.SUGGESTION,
+                severity = severity,
                 targetType = AiTargetType.CASH_CLOSING,
                 targetId = today,
                 targetLabel = "Cash Closing ($today)",
                 titleEn = "Today's Cash Closing Pending",
-                titleRomanUrdu = "Aj ka hisaab (Cash Closing) abhi mukammal nahi hua",
-                messageEn = "Cash closing for $today is not submitted yet (reminder time $reminderTimeText). Expected drawer cash is Rs. $expectedCash.",
-                messageRomanUrdu = "Aaj ($today) ki cash closing abhi submit nahi hui (reminder time $reminderTimeText). Expected drawer cash Rs. $expectedCash ban raha hai.",
+                titleRomanUrdu = "Aj ka Hisaab (Cash Closing) abhi mukammal nahi hua",
+                messageEn = "Cash closing for $today is not submitted yet (closing time $reminderTimeText has passed). Expected drawer cash is Rs. $expectedCash.",
+                messageRomanUrdu = "Aaj ($today) ki cash closing abhi submit nahi hui ($reminderTimeText ka waqt guzar chuka hai). Expected drawer cash Rs. $expectedCash ban raha hai.",
                 suggestionEn = "Open Daily Cash Closing, count physical cash in drawer, and submit today's hisaab.",
                 suggestionRomanUrdu = "Daily Cash Closing khol kar drawer ka cash gin kar aaj ka hisaab submit kar dein.",
                 fixActionType = AiFixActionType.OPEN_CASH_CLOSING,
                 fixLabelEn = "Open Cash Closing",
                 fixLabelRomanUrdu = "Cash Closing Kholen",
-                metricsSummary = "Expected Drawer: Rs. $expectedCash"
+                metricsSummary = "Expected Drawer: Rs. $expectedCash • Due: $reminderTimeText"
             )
         }
 
@@ -190,17 +194,34 @@ object OfflineAiRulesEngine {
         val opexKeywords = (customOpex + DEFAULT_OPEX_KEYWORDS).distinct()
         val dailyKeywords = (customDaily + DEFAULT_DAILY_EXPENSE_KEYWORDS).distinct()
         val monthlyKeywords = (customMonthly + DEFAULT_MONTHLY_EXPENSE_KEYWORDS).distinct()
+        val routineMaintRepairKeywords = listOf(
+            "repair", "service", "oil", "tuning", "puncture", "tyre", "tire",
+            "wash", "cleaning", "winding", "bearing", "belt", "brake", "clutch",
+            "petrol", "diesel", "fuel", "cng", "kiraya", "rent"
+        )
 
         // 1C & 1D. Audit Expenses for CAPEX vs OPEX mistakes AND Daily vs Monthly period mistakes
         input.expenses.forEach { exp ->
-            val hay = "${exp.categoryName} ${exp.description} ${exp.notes} ${exp.payee}".lowercase()
+            val descAndNotes = "${exp.description} ${exp.notes} ${exp.payee}".lowercase()
+            val hay = "${exp.categoryName} $descAndNotes".lowercase()
 
             // Respect user's custom rules first (so user can override default classifications)
             val matchedCustomCapex = customCapex.firstOrNull { containsKeyword(hay, it) }
             val matchedCustomOpex = customOpex.firstOrNull { containsKeyword(hay, it) }
 
-            val matchedCapex = matchedCustomCapex ?: if (matchedCustomOpex == null) capexKeywords.firstOrNull { containsKeyword(hay, it) } else null
-            val matchedOpex = matchedCustomOpex ?: if (matchedCapex == null) opexKeywords.firstOrNull { containsKeyword(hay, it) } else null
+            val isRoutineVehicleOrFuelOpex = exp.categoryId in setOf("cat_vehicle_maint", "cat_fuel", "cat_vehicle_rent") ||
+                routineMaintRepairKeywords.any { containsKeyword(descAndNotes, it) }
+
+            // Avoid false CAPEX alarms on routine vehicle maintenance/fuel/repair or small bills (< Rs. 5,000) unless user added a custom rule.
+            val matchedDefaultCapex = if (matchedCustomOpex == null && !isRoutineVehicleOrFuelOpex && exp.amount >= 5000.0) {
+                DEFAULT_CAPEX_KEYWORDS.firstOrNull { kw ->
+                    // Match against description/notes (not just category name like "Vehicle Maintenance")
+                    containsKeyword(descAndNotes, kw)
+                }
+            } else null
+
+            val matchedCapex = matchedCustomCapex ?: matchedDefaultCapex
+            val matchedOpex = matchedCustomOpex ?: if (matchedCapex == null) opexKeywords.firstOrNull { containsKeyword(descAndNotes, it) } else null
 
             if (exp.expenseType == ExpenseType.OPEX && matchedCapex != null) {
                 out += AiAlertItem(
@@ -244,12 +265,20 @@ object OfflineAiRulesEngine {
                 )
             }
 
-            // Daily vs Monthly period check
+            // Daily vs Monthly period check (skip if user already assigned an explicit target month or if it's clearly fuel/petrol under "Fuel / Vehicle Rent")
             val period = exp.expensePeriod.uppercase()
-            val matchedMonthly = monthlyKeywords.firstOrNull { containsKeyword(hay, it) }
-            val matchedDaily = dailyKeywords.firstOrNull { containsKeyword(hay, it) }
+            val hasExplicitMonth = exp.salaryMonth.isNotBlank() || exp.expenseTargetMonth.isNotBlank()
+            val matchedDaily = dailyKeywords.firstOrNull { containsKeyword(descAndNotes, it) }
+            val matchedMonthly = if (exp.categoryId == "cat_fuel" && matchedDaily != null) {
+                null
+            } else {
+                monthlyKeywords.firstOrNull { containsKeyword(descAndNotes, it) }
+                    ?: if (exp.categoryId != "cat_fuel" && exp.categoryId != "cat_salary") {
+                        customMonthly.firstOrNull { containsKeyword(hay, it) }
+                    } else null
+            }
 
-            if (period != "MONTHLY" && matchedMonthly != null && exp.amount >= 1500.0) {
+            if (period != "MONTHLY" && !hasExplicitMonth && matchedMonthly != null && matchedDaily == null && exp.amount >= 2500.0) {
                 out += AiAlertItem(
                     id = "acc_monthly_in_daily_${exp.id}",
                     ruleKey = "monthly_posted_in_daily",
@@ -642,9 +671,15 @@ object OfflineAiRulesEngine {
                 }
             }
 
-        // Duplicate expenses: same date + category + amount + normalized description
+        // Duplicate expenses: same date + category + amount + normalized description + payee/staff
         input.expenses
-            .groupBy { Triple(it.date, it.categoryName.lowercase(), "${it.amount.toInt()}_${it.description.trim().lowercase()}") }
+            .groupBy {
+                Triple(
+                    it.date,
+                    "${it.categoryName.lowercase()}_${it.payee.trim().lowercase()}_${it.staffMemberId}",
+                    "${it.amount.toInt()}_${it.description.trim().lowercase()}"
+                )
+            }
             .values
             .filter { it.size > 1 }
             .forEach { dupGroup ->
@@ -732,8 +767,10 @@ object OfflineAiRulesEngine {
         val settings = input.settings
         val today = input.todayDateStr
 
-        // 3A. Low Stock Alerts — Bottles
+        // 3A. Low Stock Alerts — Bottles (skip inactive sizes)
+        val sizeActiveMap = input.bottleSizes.associate { it.id to it.active }
         input.inventory.forEach { inv ->
+            if (sizeActiveMap[inv.bottleSizeId] == false) return@forEach
             val plantStock = inv.atPlantFull + inv.atPlantEmpty
             if (plantStock in 0..settings.lowStockThresholdBottles) {
                 out += AiAlertItem(
@@ -815,7 +852,7 @@ object OfflineAiRulesEngine {
                     ?: custDeliveries.lastOrNull()?.date
                 val daysElapsed = if (referenceDate != null) daysBetween(referenceDate, today) else 0
 
-                if (daysElapsed >= learnedCycleDays) {
+                if (daysElapsed >= learnedCycleDays && daysElapsed > 0) {
                     val daysOverdue = (daysElapsed - learnedCycleDays).coerceAtLeast(0)
                     val lastPayTextEn = lastPaymentDate ?: "No payment yet"
                     val lastPayTextUr = lastPaymentDate ?: "Abhi tak koi wasooli nahi"
@@ -894,13 +931,20 @@ object OfflineAiRulesEngine {
             val todayRevenue = todayDeliveries.sumOf { it.totalAmount }
             val todayBottles = todayDeliveries.sumOf { it.totalFullDelivered }
 
-            // Check today's drop if past midday (or any deliveries recorded today), otherwise check yesterday
-            val compareToday = input.currentHourOfDay >= 14 || todayDeliveries.isNotEmpty()
-            val targetDate = if (compareToday) today else offsetDate(today, -1)
-            val targetRevenue = if (compareToday) todayRevenue else activeDeliveries.filter { it.date == targetDate }.sumOf { it.totalAmount }
-            val targetBottles = if (compareToday) todayBottles else activeDeliveries.filter { it.date == targetDate }.sumOf { it.totalFullDelivered }
+            // Only compare today's sales against full-day 7-day average after 5:00 PM (17:00) or once today's cash closing is done.
+            // Earlier in the day, compare yesterday (skipping closed holidays where yesterday had 0 deliveries & 0 expenses).
+            val todayClosed = input.cashClosings.any { it.date == today }
+            val compareToday = input.currentHourOfDay >= 17 || todayClosed
+            val yesterday = offsetDate(today, -1)
+            val yesterdayDeliveries = activeDeliveries.filter { it.date == yesterday }
+            val yesterdayHadActivity = yesterdayDeliveries.isNotEmpty() || input.expenses.any { it.date == yesterday }
 
-            if (avg7DayRevenue >= 500.0 && targetRevenue < avg7DayRevenue) {
+            val targetDate = if (compareToday) today else yesterday
+            val targetRevenue = if (compareToday) todayRevenue else yesterdayDeliveries.sumOf { it.totalAmount }
+            val targetBottles = if (compareToday) todayBottles else yesterdayDeliveries.sumOf { it.totalFullDelivered }
+            val canEvaluateTarget = compareToday || yesterdayHadActivity
+
+            if (canEvaluateTarget && avg7DayRevenue >= 500.0 && targetRevenue < avg7DayRevenue) {
                 val dropPct = (((avg7DayRevenue - targetRevenue) / avg7DayRevenue) * 100.0).roundToInt()
                 if (dropPct >= settings.salesDropThresholdPercent) {
                     out += AiAlertItem(
@@ -1024,6 +1068,332 @@ object OfflineAiRulesEngine {
             add(Calendar.DAY_OF_YEAR, offsetDays)
         }
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+    }
+
+    fun formatHourMinute12h(hour24: Int, minute: Int): String {
+        val h24 = hour24.coerceIn(0, 23)
+        val m = minute.coerceIn(0, 59)
+        val amPm = if (h24 >= 12) "PM" else "AM"
+        val h12 = when {
+            h24 == 0 -> 12
+            h24 > 12 -> h24 - 12
+            else -> h24
+        }
+        return String.format(Locale.US, "%02d:%02d %s", h12, m, amPm)
+    }
+
+    /**
+     * Detects natural-language Roman Urdu or English requests for Today's Summary / Daily Report.
+     */
+    fun isDailySummaryQuery(question: String): Boolean {
+        val q = question.trim().lowercase(Locale.US)
+        if (q.isBlank()) return false
+        val summaryTriggers = listOf(
+            "aaj ki summary", "aj ki summary", "aaj ka summary", "aj ka summary",
+            "today summary", "today's summary", "todays summary", "daily summary",
+            "aaj ka hisab", "aaj ka hisaab", "aj ka hisab", "aj ka hisaab",
+            "aaj ki report", "aj ki report", "today report", "today's report", "daily report",
+            "summary do", "summary bhejo", "summary share", "summary batao", "summry"
+        )
+        return summaryTriggers.any { q.contains(it) } ||
+            ((q.contains("summary") || q.contains("report")) && (q.contains("aaj") || q.contains("aj") || q.contains("today") || q.contains("daily")))
+    }
+
+    /**
+     * Generates a 100% accurate, share-ready Daily Business Summary directly from live plant data.
+     */
+    fun buildDailySummaryText(
+        dateStr: String,
+        language: AiLanguage,
+        settings: AiSettings,
+        deliveries: List<Delivery>,
+        payments: List<Payment>,
+        expenses: List<Expense>,
+        customers: List<Customer>,
+        cashClosings: List<CashClosing>,
+        todayCashSummary: CashClosingSummary,
+        pendingOrdersCount: Int,
+        alerts: List<AiAlertItem>,
+        currentHourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+        currentMinuteOfHour: Int = Calendar.getInstance().get(Calendar.MINUTE),
+        includeDeliveries: Boolean = true,
+        includePaymentsAndCash: Boolean = true,
+        includeExpenses: Boolean = true
+    ): String {
+        val todayDels = if (includeDeliveries) {
+            deliveries.filter { it.date == dateStr && it.status != DeliveryStatus.CANCELLED }
+        } else emptyList()
+        val todayRev = todayDels.sumOf { it.totalAmount }
+        val todayBottles = todayDels.sumOf { it.totalFullDelivered }
+        val todayEmptyCollected = todayDels.sumOf { it.totalEmptyCollected }
+
+        val bottlesBySize = todayDels
+            .flatMap { it.items }
+            .groupBy { it.bottleName.ifBlank { it.bottleSizeId } }
+            .mapValues { (_, items) -> items.sumOf { it.quantity } }
+            .entries
+            .sortedByDescending { it.value }
+
+        val todayPayments = if (includePaymentsAndCash) payments.filter { it.date == dateStr } else emptyList()
+        val cashCollected = todayPayments.filter { it.paymentMethod.isCash }.sumOf { it.amount }
+        val digitalCollected = todayPayments.filter { !it.paymentMethod.isCash }.sumOf { it.amount }
+        val totalCollected = cashCollected + digitalCollected
+        val todayCreditCreated = (todayRev - todayDels.sumOf { it.paymentCollected }).coerceAtLeast(0.0)
+        val totalMarketUdhaar = if (includePaymentsAndCash) {
+            customers.filter { it.active }.sumOf { it.currentBalance.coerceAtLeast(0.0) }
+        } else 0.0
+
+        val todayExpenses = if (includeExpenses) expenses.filter { it.date == dateStr } else emptyList()
+        val todayOpex = todayExpenses.filter { it.expenseType == ExpenseType.OPEX }.sumOf { it.amount }
+        val todayCapex = todayExpenses.filter { it.expenseType == ExpenseType.CAPEX }.sumOf { it.amount }
+        val todayTotalExp = todayOpex + todayCapex
+        val expByCat = todayExpenses
+            .groupBy { it.categoryName.ifBlank { "General" } }
+            .mapValues { (_, list) -> list.sumOf { it.amount } }
+            .entries
+            .sortedByDescending { it.value }
+            .take(5)
+
+        val todayClosing = cashClosings.firstOrNull { it.date == dateStr }
+        val pastClosingTime = currentHourOfDay > settings.dailyClosingReminderHour ||
+            (currentHourOfDay == settings.dailyClosingReminderHour &&
+                currentMinuteOfHour >= settings.dailyClosingReminderMinute)
+        val closingTimeLabel = formatHourMinute12h(settings.dailyClosingReminderHour, settings.dailyClosingReminderMinute)
+
+        val netOperational = todayRev - todayOpex
+        val auditCount = alerts.count { it.isAuditHighlight }
+
+        return if (language == AiLanguage.ROMAN_URDU) {
+            buildString {
+                appendLine("*AAB E BARAAN RO WATER PLANT*")
+                appendLine("Aaj ki Daily Summary ($dateStr)")
+                appendLine("--------------------------------")
+                if (includeDeliveries) {
+                    appendLine("DELIVERIES & SALE:")
+                    appendLine("• Total Deliveries: ${todayDels.size} | Bottles: $todayBottles (Empty Wapas: $todayEmptyCollected)")
+                    if (bottlesBySize.isNotEmpty()) {
+                        appendLine("• Size Wise: ${bottlesBySize.joinToString(", ") { "${it.key}: ${it.value}" }}")
+                    }
+                    appendLine("• Total Sale: Rs. ${todayRev.toInt()}")
+                    if (pendingOrdersCount > 0) {
+                        appendLine("• Pending Orders: $pendingOrdersCount")
+                    }
+                }
+                if (includePaymentsAndCash) {
+                    appendLine()
+                    appendLine("WASOOLI & UDHAAR:")
+                    appendLine("• Cash Wasooli: Rs. ${cashCollected.toInt()} | Bank/Online: Rs. ${digitalCollected.toInt()}")
+                    appendLine("• Kul Wasooli: Rs. ${totalCollected.toInt()} | Aaj ka Naya Udhaar: Rs. ${todayCreditCreated.toInt()}")
+                    appendLine("• Total Market Udhaar: Rs. ${totalMarketUdhaar.toInt()}")
+                }
+                if (includeExpenses) {
+                    appendLine()
+                    appendLine("AAJ KE KHARCHAY (EXPENSES):")
+                    appendLine("• Total Expense: Rs. ${todayTotalExp.toInt()} (OPEX: Rs. ${todayOpex.toInt()}, CAPEX: Rs. ${todayCapex.toInt()})")
+                    if (expByCat.isNotEmpty()) {
+                        appendLine("• Tafseel: ${expByCat.joinToString(", ") { "${it.key}: Rs. ${it.value.toInt()}" }}")
+                    }
+                }
+                if (includePaymentsAndCash) {
+                    appendLine()
+                    appendLine("CASH & CLOSING STATUS:")
+                    appendLine("• Live Cash-in-Hand: Rs. ${todayCashSummary.liveCashInHand.toInt()}")
+                    if (includeDeliveries && includeExpenses) {
+                        appendLine("• Aaj ka Net (Sale - OPEX): Rs. ${netOperational.toInt()}")
+                    }
+                    val closingText = when {
+                        todayClosing != null -> "Mukammal (Actual: Rs. ${todayClosing.actualClosingCash.toInt()})"
+                        pastClosingTime -> "Pending (Closing time $closingTimeLabel guzar chuka hai)"
+                        else -> "Abhi waqt baqi hai (Closing time: $closingTimeLabel)"
+                    }
+                    appendLine("• Cash Closing: $closingText")
+                }
+                appendLine()
+                if (auditCount > 0) {
+                    append("AI Notice: $auditCount zaroori audit alert(s) check karne wale hain.")
+                } else {
+                    append("AI Status: Sab hisaab aur entries smooth chal rahi hain.")
+                }
+            }.trim()
+        } else {
+            buildString {
+                appendLine("*AAB E BARAAN RO WATER PLANT*")
+                appendLine("Daily Summary ($dateStr)")
+                appendLine("--------------------------------")
+                if (includeDeliveries) {
+                    appendLine("DELIVERIES & SALES:")
+                    appendLine("• Deliveries: ${todayDels.size} | Units: $todayBottles (Empty Returned: $todayEmptyCollected)")
+                    if (bottlesBySize.isNotEmpty()) {
+                        appendLine("• By Size: ${bottlesBySize.joinToString(", ") { "${it.key}: ${it.value}" }}")
+                    }
+                    appendLine("• Total Sales: Rs. ${todayRev.toInt()}")
+                    if (pendingOrdersCount > 0) {
+                        appendLine("• Pending Orders: $pendingOrdersCount")
+                    }
+                }
+                if (includePaymentsAndCash) {
+                    appendLine()
+                    appendLine("COLLECTIONS & CREDIT:")
+                    appendLine("• Cash: Rs. ${cashCollected.toInt()} | Bank/Online: Rs. ${digitalCollected.toInt()}")
+                    appendLine("• Total Collected: Rs. ${totalCollected.toInt()} | New Credit Today: Rs. ${todayCreditCreated.toInt()}")
+                    appendLine("• Total Receivables: Rs. ${totalMarketUdhaar.toInt()}")
+                }
+                if (includeExpenses) {
+                    appendLine()
+                    appendLine("TODAY'S EXPENSES:")
+                    appendLine("• Total: Rs. ${todayTotalExp.toInt()} (OPEX: Rs. ${todayOpex.toInt()}, CAPEX: Rs. ${todayCapex.toInt()})")
+                    if (expByCat.isNotEmpty()) {
+                        appendLine("• Breakdown: ${expByCat.joinToString(", ") { "${it.key}: Rs. ${it.value.toInt()}" }}")
+                    }
+                }
+                if (includePaymentsAndCash) {
+                    appendLine()
+                    appendLine("CASH & CLOSING:")
+                    appendLine("• Live Cash-in-Hand: Rs. ${todayCashSummary.liveCashInHand.toInt()}")
+                    if (includeDeliveries && includeExpenses) {
+                        appendLine("• Net Operating (Sales - OPEX): Rs. ${netOperational.toInt()}")
+                    }
+                    val closingText = when {
+                        todayClosing != null -> "Submitted (Actual: Rs. ${todayClosing.actualClosingCash.toInt()})"
+                        pastClosingTime -> "Pending (past $closingTimeLabel closing time)"
+                        else -> "Not due yet (closing time: $closingTimeLabel)"
+                    }
+                    appendLine("• Cash Closing: $closingText")
+                }
+                appendLine()
+                if (auditCount > 0) {
+                    append("AI Status: $auditCount audit alert(s) need review.")
+                } else {
+                    append("AI Status: All daily operations look healthy.")
+                }
+            }.trim()
+        }
+    }
+
+    /**
+     * Smart offline assistant fallback when Offline Mode is active or network is unavailable.
+     * Answers everyday plant owner questions (summary, expenses, deliveries, udhaar, stock, cash, alerts) accurately.
+     */
+    fun answerOfflineAssistantQuery(
+        question: String,
+        dateStr: String,
+        language: AiLanguage,
+        settings: AiSettings,
+        deliveries: List<Delivery>,
+        payments: List<Payment>,
+        expenses: List<Expense>,
+        customers: List<Customer>,
+        inventory: List<BottleInventory>,
+        factoryMaterials: List<FactoryMaterial>,
+        cashClosings: List<CashClosing>,
+        todayCashSummary: CashClosingSummary,
+        pendingOrdersCount: Int,
+        alerts: List<AiAlertItem>,
+        includeCustomers: Boolean = true,
+        includeDeliveries: Boolean = true,
+        includePaymentsAndCash: Boolean = true,
+        includeExpenses: Boolean = true,
+        includeInventory: Boolean = true
+    ): String {
+        val q = question.trim().lowercase(Locale.US)
+        if (isDailySummaryQuery(q)) {
+            return buildDailySummaryText(
+                dateStr = dateStr,
+                language = language,
+                settings = settings,
+                deliveries = deliveries,
+                payments = payments,
+                expenses = expenses,
+                customers = customers,
+                cashClosings = cashClosings,
+                todayCashSummary = todayCashSummary,
+                pendingOrdersCount = pendingOrdersCount,
+                alerts = alerts,
+                includeDeliveries = includeDeliveries,
+                includePaymentsAndCash = includePaymentsAndCash,
+                includeExpenses = includeExpenses
+            )
+        }
+
+        val isUrdu = language == AiLanguage.ROMAN_URDU
+        return when {
+            q.contains("expense") || q.contains("kharch") || q.contains("cost") || q.contains("bill") -> {
+                if (!includeExpenses) return if (isUrdu) "Aap ke account ko Expenses dekhne ki ijazat nahi hai." else "Expenses data is restricted for your role."
+                val todayExp = expenses.filter { it.date == dateStr }
+                val totalToday = todayExp.sumOf { it.amount }
+                val monthKey = dateStr.take(7)
+                val monthExp = expenses.filter { it.effectiveAccountingMonth == monthKey }
+                val totalMonth = monthExp.sumOf { it.amount }
+                val topToday = todayExp.groupBy { it.categoryName.ifBlank { "General" } }
+                    .mapValues { (_, l) -> l.sumOf { it.amount } }
+                    .entries.sortedByDescending { it.value }.take(4)
+                    .joinToString("\n") { "• ${it.key}: Rs. ${it.value.toInt()}" }
+                if (isUrdu) {
+                    "Aaj ($dateStr) ke kul kharchay: Rs. ${totalToday.toInt()} (${todayExp.size} entries)\n" +
+                        (if (topToday.isNotBlank()) "$topToday\n" else "• Aaj koi kharcha darj nahi hua.\n") +
+                        "Is mahinay ($monthKey) ke kul kharchay: Rs. ${totalMonth.toInt()}"
+                } else {
+                    "Today ($dateStr) Expenses: Rs. ${totalToday.toInt()} (${todayExp.size} entries)\n" +
+                        (if (topToday.isNotBlank()) "$topToday\n" else "• No expenses recorded today.\n") +
+                        "This month ($monthKey) Total: Rs. ${totalMonth.toInt()}"
+                }
+            }
+
+            q.contains("udhaar") || q.contains("udhar") || q.contains("credit") || q.contains("due") || q.contains("bakaya") || q.contains("wasooli") -> {
+                if (!includeCustomers || !includePaymentsAndCash) return if (isUrdu) "Udhaar/Customers data aap ke role ke liye restricted hai." else "Receivables data is restricted for your role."
+                val dues = customers.filter { it.active && it.currentBalance > 0.0 }.sortedByDescending { it.currentBalance }
+                val totalDue = dues.sumOf { it.currentBalance }
+                val top5 = dues.take(5).joinToString("\n") { "• ${it.name}: Rs. ${it.currentBalance.toInt()}" }
+                if (isUrdu) {
+                    "Total Market Udhaar: Rs. ${totalDue.toInt()} (${dues.size} customers)\nTop Udhaar Customers:\n${top5.ifBlank { "• Koi udhaar baqi nahi!" }}"
+                } else {
+                    "Total Receivables: Rs. ${totalDue.toInt()} (${dues.size} customers)\nTop Due Customers:\n${top5.ifBlank { "• No pending receivables!" }}"
+                }
+            }
+
+            q.contains("stock") || q.contains("bottle") || q.contains("material") || q.contains("inventory") -> {
+                if (!includeInventory) return if (isUrdu) "Stock data aap ke role ke liye restricted hai." else "Inventory data is restricted for your role."
+                val bottleLines = inventory.joinToString("\n") { "• ${it.sizeName}: Full ${it.atPlantFull} | Empty ${it.atPlantEmpty} | In-Use ${it.inUse}" }
+                val lowMats = factoryMaterials.filter { it.active && it.currentStock <= (if (it.minStockLevel > 0) it.minStockLevel else settings.lowStockThresholdMaterial.toDouble()) }
+                val lowMatLines = lowMats.take(5).joinToString(", ") { "${it.name} (${it.currentStock.toInt()} ${it.uom})" }
+                if (isUrdu) {
+                    "Bottle Stock:\n${bottleLines.ifBlank { "• Koi bottle stock nahi." }}\nLow Materials: ${lowMatLines.ifBlank { "Sab materials theek hain" }}"
+                } else {
+                    "Bottle Stock:\n${bottleLines.ifBlank { "• No bottle stock." }}\nLow Materials: ${lowMatLines.ifBlank { "All materials healthy" }}"
+                }
+            }
+
+            q.contains("cash") || q.contains("drawer") || q.contains("closing") || q.contains("hisaab") || q.contains("hisab") -> {
+                if (!includePaymentsAndCash) return if (isUrdu) "Cash data aap ke role ke liye restricted hai." else "Cash data is restricted for your role."
+                val closingTimeLabel = formatHourMinute12h(settings.dailyClosingReminderHour, settings.dailyClosingReminderMinute)
+                val todayClosing = cashClosings.firstOrNull { it.date == dateStr }
+                if (isUrdu) {
+                    "Aaj ka Cash Status ($dateStr):\n• Opening: Rs. ${todayCashSummary.openingCash.toInt()}\n• Cash Wasooli: Rs. ${todayCashSummary.customerCashCollected.toInt()}\n• Cash OPEX Kharchay: Rs. ${todayCashSummary.liveOpexCashExpenses.toInt()}\n• Live Cash-in-Hand: Rs. ${todayCashSummary.liveCashInHand.toInt()}\n• Closing: ${if (todayClosing != null) "Submitted" else "Closing time $closingTimeLabel"}"
+                } else {
+                    "Today's Cash Status ($dateStr):\n• Opening: Rs. ${todayCashSummary.openingCash.toInt()}\n• Cash In: Rs. ${todayCashSummary.customerCashCollected.toInt()}\n• Cash OPEX: Rs. ${todayCashSummary.liveOpexCashExpenses.toInt()}\n• Live Cash-in-Hand: Rs. ${todayCashSummary.liveCashInHand.toInt()}\n• Closing: ${if (todayClosing != null) "Submitted" else "Scheduled at $closingTimeLabel"}"
+                }
+            }
+
+            else -> {
+                // Default to complete Today's Summary so user always gets genuinely useful daily oversight
+                buildDailySummaryText(
+                    dateStr = dateStr,
+                    language = language,
+                    settings = settings,
+                    deliveries = deliveries,
+                    payments = payments,
+                    expenses = expenses,
+                    customers = customers,
+                    cashClosings = cashClosings,
+                    todayCashSummary = todayCashSummary,
+                    pendingOrdersCount = pendingOrdersCount,
+                    alerts = alerts,
+                    includeDeliveries = includeDeliveries,
+                    includePaymentsAndCash = includePaymentsAndCash,
+                    includeExpenses = includeExpenses
+                )
+            }
+        }
     }
 
     private fun parseYmd(dateStr: String): Date? {

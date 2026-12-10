@@ -78,7 +78,7 @@ enum class DeliveryDateFilter(val label: String) {
     TODAY("Today"),
     YESTERDAY("Yesterday"),
     LAST_7_DAYS("Last 7 Days"),
-    LAST_30_DAYS("Last 30 Days"),
+    THIS_MONTH("This Month"),
     CUSTOM("Custom Date"),
     ALL("All Deliveries")
 }
@@ -88,6 +88,7 @@ enum class DeliveryDateFilter(val label: String) {
 fun DeliveriesListScreen(
     viewModel: WaterPlantViewModel,
     onNewDeliveryClick: () -> Unit,
+    onDeliverOrder: (CustomerOrder) -> Unit = {},
     tabReselectCounter: Int = 0
 ) {
     val listState = rememberLazyListState()
@@ -97,6 +98,8 @@ fun DeliveriesListScreen(
         }
     }
     val deliveries by viewModel.deliveries.collectAsState()
+    val customerOrders by viewModel.customerOrders.collectAsState()
+    val openOrdersCount = remember(customerOrders) { customerOrders.count { it.isOpen() } }
     val customers by viewModel.customers.collectAsState()
     val bottleSizes by viewModel.bottleSizes.collectAsState()
     val payments by viewModel.payments.collectAsState()
@@ -110,6 +113,7 @@ fun DeliveriesListScreen(
     val canAddDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.ADD)
     val canEditDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.EDIT)
     val canDeleteDelivery = viewModel.hasPermission(AppModule.DELIVERIES, PermissionAction.DELETE)
+    val canViewOrders = viewModel.hasPermission(AppModule.CUSTOMER_ORDERS, PermissionAction.VIEW)
     val canReceivePayment = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.ADD)
     val canApprovePayment = viewModel.hasPermission(AppModule.PAYMENTS_BALANCES, PermissionAction.APPROVE)
     val isAdminUser = currentUser.role == UserRole.ADMIN || currentUser.isSuperAdmin
@@ -129,6 +133,7 @@ fun DeliveriesListScreen(
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedDeliveryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
+    var showOrdersDialog by remember { mutableStateOf(false) }
 
     val eligibleDeliveryViewersCount = remember(userAccounts) {
         userAccounts.count { acc ->
@@ -151,8 +156,8 @@ fun DeliveriesListScreen(
     val last7StartStr = remember {
         Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -6) }.let { dateFormat.format(it.time) }
     }
-    val last30StartStr = remember {
-        Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -29) }.let { dateFormat.format(it.time) }
+    val monthStartStr = remember {
+        Calendar.getInstance().apply { set(Calendar.DAY_OF_MONTH, 1) }.let { dateFormat.format(it.time) }
     }
 
     var selectedFilter by remember { mutableStateOf(DeliveryDateFilter.TODAY) }
@@ -170,12 +175,12 @@ fun DeliveriesListScreen(
     val activeExtraFilterCount = selectedCustomerKeys.size + selectedPaymentFilters.size
     val hasExtraFilter = activeExtraFilterCount > 0
 
-    val (filterStart, filterEnd) = remember(selectedFilter, todayStr, yesterdayStr, last7StartStr, last30StartStr, customStartDate, customEndDate) {
+    val (filterStart, filterEnd) = remember(selectedFilter, todayStr, yesterdayStr, last7StartStr, monthStartStr, customStartDate, customEndDate) {
         when (selectedFilter) {
             DeliveryDateFilter.TODAY -> todayStr to todayStr
             DeliveryDateFilter.YESTERDAY -> yesterdayStr to yesterdayStr
             DeliveryDateFilter.LAST_7_DAYS -> last7StartStr to todayStr
-            DeliveryDateFilter.LAST_30_DAYS -> last30StartStr to todayStr
+            DeliveryDateFilter.THIS_MONTH -> monthStartStr to todayStr
             DeliveryDateFilter.CUSTOM -> minOf(customStartDate, customEndDate) to maxOf(customStartDate, customEndDate)
             DeliveryDateFilter.ALL -> "" to "9999-12-31"
         }
@@ -282,7 +287,7 @@ fun DeliveriesListScreen(
             }
         }
 
-        // 2. COMPACT BOTTLE-WISE NUMBER BOARD
+        // 2. COMPACT BOTTLE-WISE NUMBER BOARD (Unified height & alignment matching Expense Summary Board)
         item {
             Card(
                 shape = RoundedCornerShape(14.dp),
@@ -296,74 +301,48 @@ fun DeliveriesListScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(end = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                .padding(end = 6.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.LocalShipping,
-                                    contentDescription = null,
-                                    tint = WaterCyanBright,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "$activeFilterTitle Summary",
-                                    color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (hasExtraFilter) {
-                                val filterSummaryParts = buildList {
-                                    if (selectedCustomerKeys.isNotEmpty()) {
-                                        val names = selectedCustomerKeys.mapNotNull { selectedCustomerLabels[it] }
-                                        val label = when {
-                                            names.isEmpty() -> "${selectedCustomerKeys.size} Customers"
-                                            names.size <= 2 -> names.joinToString(", ")
-                                            else -> "${names.take(2).joinToString(", ")} +${names.size - 2}"
-                                        }
-                                        add(label)
-                                    }
-                                    if (selectedPaymentFilters.isNotEmpty()) {
-                                        add(DeliveryFilterLogic.formatActivePaymentFilterLabel(selectedPaymentFilters))
-                                    }
-                                }
-                                Text(
-                                    text = filterSummaryParts.joinToString(" • "),
-                                    color = WaterCyanBright,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 22.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.LocalShipping,
+                                contentDescription = null,
+                                tint = WaterCyanBright,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "$activeFilterTitle Summary",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
-                        Column(
-                            horizontalAlignment = Alignment.End,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        // Single-line aligned Orders & Credit/Due badges (matching Expense board compact height)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = WaterAqua.copy(alpha = 0.25f)
                             ) {
                                 Text(
-                                    text = "${filteredDeliveries.size} Orders • Rs. ${totalAmountInSummary.toInt()}",
-                                    fontSize = 9.5.sp,
+                                    text = "${filteredDeliveries.size} • Rs.${totalAmountInSummary.toInt()}",
+                                    fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = WaterMint,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                                 )
                             }
                             Surface(
@@ -376,48 +355,21 @@ fun DeliveriesListScreen(
                                 modifier = Modifier.testTag("delivery_summary_total_due")
                             ) {
                                 Text(
-                                    text = "Credit / Due: Rs. ${totalCreditDueInSummary.toInt()}",
+                                    text = "Due: Rs.${totalCreditDueInSummary.toInt()}",
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = if (totalCreditDueInSummary > 0.01) WarningAmber else WaterMint,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                                 )
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Full: $totalFullDeliveredInSummary  •  Empty Ret: $totalEmptyCollectedInSummary",
-                            color = WaterSkyLight.copy(alpha = 0.85f),
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        if (creditCountInSummary > 0) {
-                            Text(
-                                text = "$creditCountInSummary Credit",
-                                color = WarningAmber,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Bottle-Wise Number Board (single-line alignment; scrollable if > 5 custom sizes added)
+                    // Bottle-Wise Number Board (exact same tile padding & proportions as ExpenseSummaryBoardTile)
                     val badgeColors = listOf(WaterCyanBright, WaterMint, WarningAmber, Color(0xFF81D4FA), Color(0xFFA7FFEB))
                     val fitsSingleRow = activeSizes.size <= 5
                     Row(
@@ -431,7 +383,7 @@ fun DeliveriesListScreen(
                                 .horizontalScroll(rememberScrollState())
                                 .testTag("delivery_bottle_number_boards")
                         },
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         activeSizes.forEachIndexed { idx, size ->
@@ -456,7 +408,7 @@ fun DeliveriesListScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (canAddDelivery) {
                         Button(
@@ -466,7 +418,7 @@ fun DeliveriesListScreen(
                                 contentColor = Color.White
                             ),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(40.dp)
@@ -476,20 +428,77 @@ fun DeliveriesListScreen(
                                 imageVector = Icons.Default.AddShoppingCart,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = "+ Add New Delivery",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     } else {
                         Spacer(modifier = Modifier.weight(1f))
+                    }
+
+                    // Compact Customer Orders Button (gated by CUSTOMER_ORDERS.VIEW permission)
+                    if (canViewOrders) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (openOrdersCount > 0) Color(0xFF0D9488) else Color.White,
+                            border = if (openOrdersCount > 0) null else BorderStroke(1.dp, BorderLight),
+                            shadowElevation = 1.dp,
+                            modifier = Modifier
+                                .height(40.dp)
+                                .clickable { showOrdersDialog = true }
+                                .testTag("delivery_orders_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Assignment,
+                                    contentDescription = "Customer Orders",
+                                    tint = if (openOrdersCount > 0) Color.White else WaterNavyPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Orders",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (openOrdersCount > 0) Color.White else WaterNavyPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                if (openOrdersCount > 0) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = WarningAmber,
+                                        modifier = Modifier.defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        ) {
+                                            Text(
+                                                text = "$openOrdersCount",
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = WaterNavyDark,
+                                                lineHeight = 9.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Compact Filter Button (exact same 40.dp size in place of old multi-select button)
@@ -1095,10 +1104,10 @@ fun DeliveriesListScreen(
     }
     if (selectedDelivery != null) {
         val del = selectedDelivery
-        LaunchedEffect(del.id, currentUser.id, currentUser.uid) {
+        LaunchedEffect(del.id, del.lastEditedAt, currentUser.id, currentUser.uid) {
             viewModel.recordTransactionViewed("delivery", del.id)
         }
-        val mergedDeliveryViewers = remember(del.id, del.viewedBy, transactionViews) {
+        val mergedDeliveryViewers = remember(del.id, del.viewedBy, del.lastEditedAt, transactionViews) {
             viewModel.getMergedViewersForTransaction("delivery", del.id, del.viewedBy, transactionViews)
         }
         var showDeliveryViewers by remember(del.id) { mutableStateOf(false) }
@@ -1691,6 +1700,17 @@ fun DeliveriesListScreen(
             onDismiss = { showDeliveryFilterDialog = false }
         )
     }
+
+    if (showOrdersDialog) {
+        CustomerOrdersDialog(
+            viewModel = viewModel,
+            onDeliverOrder = { order ->
+                showOrdersDialog = false
+                onDeliverOrder(order)
+            },
+            onDismiss = { showOrdersDialog = false }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2263,18 +2283,19 @@ private fun SmartSizeBadge(
 ) {
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = Color.White.copy(alpha = 0.12f),
+        color = Color.White.copy(alpha = 0.13f),
         modifier = modifier
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 5.dp, horizontal = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = 6.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = value,
-                fontSize = 11.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = accentColor,
                 maxLines = 1,
@@ -2283,7 +2304,7 @@ private fun SmartSizeBadge(
             Text(
                 text = label,
                 fontSize = 8.5.sp,
-                color = WaterSkyLight,
+                color = WaterSkyLight.copy(alpha = 0.9f),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
@@ -2412,6 +2433,23 @@ private fun DeliveryCardItem(
                             softWrap = false,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
+                    }
+                    if (delivery.linkedOrderNumber.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = Color(0xFFCCFBF1)
+                        ) {
+                            Text(
+                                text = delivery.linkedOrderNumber,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF0F766E),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                     if (isNew) {
                         Spacer(modifier = Modifier.width(4.dp))

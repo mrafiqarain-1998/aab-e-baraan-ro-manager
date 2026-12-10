@@ -158,6 +158,10 @@ class PlantDataStorage(private val context: Context) {
     fun savePlantWorkers(list: List<PlantWorker>) = saveList("db_plant_workers.json", list, PlantWorker::class.java)
     fun loadPlantWorkers(): List<PlantWorker>? = loadList("db_plant_workers.json", PlantWorker::class.java)
 
+    // 23c. Customer Delivery Orders (Pending / Half-Delivered / Completed / Cancelled)
+    fun saveCustomerOrders(list: List<CustomerOrder>) = saveList("db_customer_orders.json", list, CustomerOrder::class.java)
+    fun loadCustomerOrders(): List<CustomerOrder>? = loadList("db_customer_orders.json", CustomerOrder::class.java)
+
     // 24. Password Reset Requests
     fun savePasswordResetRequests(list: List<PasswordResetRequest>) = saveList("db_password_resets.json", list, PasswordResetRequest::class.java)
     fun loadPasswordResetRequests(): List<PasswordResetRequest>? = loadList("db_password_resets.json", PasswordResetRequest::class.java)

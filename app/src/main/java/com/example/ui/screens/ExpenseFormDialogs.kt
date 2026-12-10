@@ -937,6 +937,13 @@ private fun NonInventoryExpenseFormDialog(
     val isSalaryCategory = selectedCategory?.let {
         it.id == "cat_salary" || it.name.contains("salary", ignoreCase = true)
     } == true
+    // RO Plant Maintenance & Vehicle Maintenance month selection support
+    val isMaintenanceMonthCategory = selectedCategory?.let {
+        it.id == "cat_maint" ||
+            it.id == "cat_vehicle_maint" ||
+            it.name.contains("maintenance", ignoreCase = true) ||
+            it.name.contains("maint", ignoreCase = true)
+    } == true
     var selectedWorker by remember(activeWorkers) {
         mutableStateOf(
             if (initialExpense != null && initialExpense.staffMemberId.isNotBlank()) {
@@ -973,7 +980,11 @@ private fun NonInventoryExpenseFormDialog(
     }
     val prevExpenseMonth = remember(expenseMonth) { shiftYearMonth(expenseMonth, -1) }
     var salaryMonthOverride by remember {
-        mutableStateOf(initialExpense?.salaryMonth?.trim()?.take(7).orEmpty())
+        mutableStateOf(
+            initialExpense?.expenseTargetMonth?.trim()?.take(7)
+                ?.ifBlank { initialExpense.salaryMonth.trim().take(7) }
+                .orEmpty()
+        )
     }
     val effectiveSalaryMonth = salaryMonthOverride.ifBlank { expenseMonth }
     val workerSummary = remember(selectedWorker, effectiveSalaryMonth) {
@@ -1027,11 +1038,11 @@ private fun NonInventoryExpenseFormDialog(
                     isSubmitting = true
                     val staffId = if (isSalaryCategory) selectedWorker?.id.orEmpty() else ""
                     val staffName = if (isSalaryCategory) selectedWorker?.name.orEmpty() else ""
-                    val finalSalaryMonth = if (isSalaryCategory) effectiveSalaryMonth else ""
+                    val finalTargetMonth = if (isSalaryCategory || isMaintenanceMonthCategory) effectiveSalaryMonth else ""
                     val finalVendor = vendorName.trim().ifBlank { staffName }
                     onSubmit(
                         cat.id, cat.name, finalDesc, amt, paymentMethod, finalVendor,
-                        notes.trim(), selectedType, expenseDate, paymentSource, staffId, staffName, finalSalaryMonth, ""
+                        notes.trim(), selectedType, expenseDate, paymentSource, staffId, staffName, finalTargetMonth, ""
                     )
                 }
             }
@@ -1098,10 +1109,10 @@ private fun NonInventoryExpenseFormDialog(
                 Button(
                     onClick = {
                         showEditConfirm = false
-                        val finalSalaryMonth = if (isSalaryCategory) effectiveSalaryMonth else ""
+                        val finalTargetMonth = if (isSalaryCategory || isMaintenanceMonthCategory) effectiveSalaryMonth else ""
                         onSubmit(
                             cat.id, cat.name, finalDesc, amt, paymentMethod, finalVendor,
-                            notes.trim(), selectedType, expenseDate, paymentSource, staffId, staffName, finalSalaryMonth, editReasonText.trim()
+                            notes.trim(), selectedType, expenseDate, paymentSource, staffId, staffName, finalTargetMonth, editReasonText.trim()
                         )
                     },
                     colors = waterPrimaryButtonColors(),
@@ -1400,6 +1411,120 @@ private fun NonInventoryExpenseFormDialog(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+            }
+        }
+
+        // Target Month Selector for RO Plant Maintenance & Vehicle Maintenance (just like Staff Salary)
+        if (isMaintenanceMonthCategory && !isSalaryCategory) {
+            val catLabel = selectedCategory?.name?.ifBlank { "Maintenance" } ?: "Maintenance"
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = WaterSkyLight.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, WaterAqua.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("maint_month_selector_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Expense Month (مہینہ):",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = WaterNavyPrimary
+                            )
+                            Text(
+                                text = "Selected: ${formatYearMonthLabel(effectiveSalaryMonth)}",
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WaterBlueDeep
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (effectiveSalaryMonth == prevExpenseMonth) WaterNavyPrimary else Color.White,
+                                border = BorderStroke(0.7.dp, WaterNavyPrimary.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .clickable {
+                                        salaryMonthOverride = prevExpenseMonth
+                                        if (!isEdit && (description.isBlank() || description == lastAutoDescription)) {
+                                            val auto = "$catLabel (${formatYearMonthLabel(prevExpenseMonth)})"
+                                            description = auto
+                                            lastAutoDescription = auto
+                                        }
+                                    }
+                                    .testTag("maint_month_prev_btn")
+                            ) {
+                                Text(
+                                    text = "Prev (${formatYearMonthLabel(prevExpenseMonth).take(3)})",
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (effectiveSalaryMonth == prevExpenseMonth) Color.White else WaterNavyPrimary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (effectiveSalaryMonth == expenseMonth) WaterNavyPrimary else Color.White,
+                                border = BorderStroke(0.7.dp, WaterNavyPrimary.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .clickable {
+                                        salaryMonthOverride = expenseMonth
+                                        if (!isEdit && (description.isBlank() || description == lastAutoDescription)) {
+                                            val auto = defaultDescriptionForCategory(catLabel, null)
+                                            description = auto
+                                            lastAutoDescription = auto
+                                        }
+                                    }
+                                    .testTag("maint_month_curr_btn")
+                            ) {
+                                Text(
+                                    text = formatYearMonthLabel(expenseMonth).take(3),
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (effectiveSalaryMonth == expenseMonth) Color.White else WaterNavyPrimary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.White,
+                                border = BorderStroke(0.7.dp, BorderLight),
+                                modifier = Modifier
+                                    .clickable {
+                                        val older = shiftYearMonth(effectiveSalaryMonth, -1)
+                                        salaryMonthOverride = older
+                                        if (!isEdit && (description.isBlank() || description == lastAutoDescription)) {
+                                            val auto = "$catLabel (${formatYearMonthLabel(older)})"
+                                            description = auto
+                                            lastAutoDescription = auto
+                                        }
+                                    }
+                                    .testTag("maint_month_older_btn")
+                            ) {
+                                Text(
+                                    text = "◀",
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = WaterNavyPrimary,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2304,10 +2429,8 @@ internal fun UnifiedAddInventoryItemDialog(
     var openingStockText by remember { mutableStateOf("0") }
     var minAlertText by remember { mutableStateOf("5") }
 
-    // Bottle-specific compact fields
+    // Bottle-specific compact fields (Refill Price managed in Costing tab, Security Deposit in Customers tab)
     var capacityText by remember { mutableStateOf("") }
-    var refillPriceText by remember { mutableStateOf("") }
-    var depositText by remember { mutableStateOf("") }
     var usageType by remember { mutableStateOf(BottleUsageType.MULTIPLE_TIME) }
 
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -2336,15 +2459,13 @@ internal fun UnifiedAddInventoryItemDialog(
                             errorMsg = "Enter valid Capacity (Litres)."
                             return@Button
                         }
-                        val refill = refillPriceText.toDoubleOrNull() ?: 0.0
-                        val dep = depositText.toDoubleOrNull() ?: 0.0
                         onAddBottleSize(
                             cleanName,
                             cap,
                             usageType,
-                            refill,
+                            0.0,
                             rateVal,
-                            dep,
+                            0.0,
                             uom.trim().ifBlank { "Bottles" },
                             selectedCategory.trim()
                         )
@@ -2484,25 +2605,14 @@ internal fun UnifiedAddInventoryItemDialog(
                     selected = usageType,
                     options = listOf(BottleUsageType.MULTIPLE_TIME to "Multi-Use", BottleUsageType.ONE_TIME to "Single-Use"),
                     onSelect = { usageType = it },
-                    modifier = Modifier.weight(1.2f)
+                    modifier = Modifier.weight(1.15f)
                 )
                 SmartCompactInput(
                     label = "UOM*",
                     value = uom,
                     onValueChange = { uom = it },
                     placeholder = "Bottles",
-                    modifier = Modifier.weight(0.8f)
-                )
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SmartCompactInput(
-                    label = "Refill Price",
-                    value = refillPriceText,
-                    onValueChange = { refillPriceText = it.filter { c -> c.isDigit() || c == '.' } },
-                    placeholder = "0",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(0.65f)
                 )
                 SmartCompactInput(
                     label = "Purchase Rate",
@@ -2510,15 +2620,7 @@ internal fun UnifiedAddInventoryItemDialog(
                     onValueChange = { purchaseRateText = it.filter { c -> c.isDigit() || c == '.' } },
                     placeholder = "0",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
-                )
-                SmartCompactInput(
-                    label = "Deposit",
-                    value = depositText,
-                    onValueChange = { depositText = it.filter { c -> c.isDigit() || c == '.' } },
-                    placeholder = "0",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(0.75f)
                 )
             }
         } else {
@@ -2658,7 +2760,8 @@ fun EditExpenseDialog(
             initialExpense = expense,
             onBack = null,
             onDismiss = onDismiss,
-            onSubmit = { catId, catName, desc, amt, method, vendor, notes, expType, date, source, staffId, staffName, salaryMonth, editReason ->
+            onSubmit = { catId, catName, desc, amt, method, vendor, notes, expType, date, source, staffId, staffName, targetMonth, editReason ->
+                val isSalaryCat = catId == "cat_salary" || catName.contains("salary", ignoreCase = true)
                 val updated = expense.copy(
                     date = date.ifBlank { expense.date },
                     categoryId = catId,
@@ -2672,7 +2775,8 @@ fun EditExpenseDialog(
                     expenseType = expType,
                     staffMemberId = staffId,
                     staffMemberName = staffName,
-                    salaryMonth = salaryMonth,
+                    salaryMonth = if (isSalaryCat) targetMonth else "",
+                    expenseTargetMonth = targetMonth,
                     lastEditNote = editReason
                 )
                 onSave(updated)

@@ -533,31 +533,23 @@ fun CompactMaterialCard(
         (minLevel > 0.0 && material.currentStock <= minLevel * 1.25) ||
             (minLevel <= 0.0 && material.currentStock <= 5.0)
         )
-    val stockBg = when {
-        isCritical -> ErrorRedLight
-        isNearMin -> WarningOrangeLight
-        else -> SuccessGreenLight
-    }
+    val isLowStock = isCritical || isNearMin
     val stockFg = when {
         isCritical -> ErrorRed
         isNearMin -> WarningOrange
         else -> SuccessGreen
     }
-    val cardContainerColor = when {
-        isCritical -> ErrorRedLight.copy(alpha = 0.32f)
-        isNearMin -> WarningOrangeLight.copy(alpha = 0.25f)
-        else -> Color.White
+    // Keep card outline & surface clean white; low stock is highlighted via a crisp red LOW STOCK badge pill
+    val nonLowStockAlerts = remember(aiAlerts) {
+        aiAlerts.filterNot { it.ruleKey == "low_material_stock" }
     }
-    val cardBorder = when {
-        isCritical -> BorderStroke(1.2.dp, ErrorRed.copy(alpha = 0.45f))
-        isNearMin -> BorderStroke(1.dp, WarningOrange.copy(alpha = 0.4f))
-        else -> BorderStroke(0.5.dp, BorderLight)
-    }
+    val cardContainerColor = Color.White
+    val cardBorder = BorderStroke(0.5.dp, BorderLight)
 
     Card(
         shape = RoundedCornerShape(13.dp),
-        colors = CardDefaults.cardColors(containerColor = aiAuditCardContainerColor(aiAlerts, aiSettings, cardContainerColor)),
-        border = aiAuditCardBorder(aiAlerts, aiSettings, cardBorder),
+        colors = CardDefaults.cardColors(containerColor = aiAuditCardContainerColor(nonLowStockAlerts, aiSettings, cardContainerColor)),
+        border = aiAuditCardBorder(nonLowStockAlerts, aiSettings, cardBorder),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -597,6 +589,23 @@ fun CompactMaterialCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (isLowStock) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = Color(0xFFE11D48),
+                                modifier = Modifier.testTag("low_stock_badge_${material.id}")
+                            ) {
+                                Text(
+                                    text = "LOW STOCK",
+                                    fontSize = 7.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                         val isUncategorized = material.itemCategory.isBlank()
                         Surface(
                             shape = RoundedCornerShape(6.dp),
@@ -696,20 +705,16 @@ fun CompactMaterialCard(
 
                 Surface(
                     shape = RoundedCornerShape(9.dp),
-                    color = stockBg,
-                    border = BorderStroke(0.8.dp, stockFg.copy(alpha = 0.35f)),
+                    color = Color(0xFFF8FAFC),
+                    border = BorderStroke(0.5.dp, BorderLight),
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
                         Text(
-                            text = when {
-                                isCritical -> "Low Stock (Alert)"
-                                isNearMin -> "Near Minimum"
-                                else -> "Available Stock"
-                            },
+                            text = "Available Stock",
                             fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = stockFg
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextSecondaryDark
                         )
                         Text(
                             text = "${formatMaterialQty(material.currentStock)} ${material.uom}",

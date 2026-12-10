@@ -52,8 +52,11 @@ fun InventoryScreen(
         viewModel.hasPermission(AppModule.BOTTLE_ISSUE, PermissionAction.VIEW) ||
         viewModel.hasPermission(AppModule.REFILL_BATCHES, PermissionAction.VIEW)
     val canViewMaterials = viewModel.hasPermission(AppModule.FACTORY_MATERIALS, PermissionAction.VIEW)
-    val canViewCosting = viewModel.hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.EDIT) ||
-        viewModel.hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.MANAGE)
+    val canViewCosting = viewModel.hasPermission(AppModule.COSTING_PNL, PermissionAction.VIEW)
+    val canEditCosting = viewModel.hasPermission(AppModule.COSTING_PNL, PermissionAction.ADD) ||
+        viewModel.hasPermission(AppModule.COSTING_PNL, PermissionAction.EDIT) ||
+        viewModel.hasPermission(AppModule.COSTING_PNL, PermissionAction.MANAGE)
+    val canDeleteCosting = viewModel.hasPermission(AppModule.COSTING_PNL, PermissionAction.DELETE)
 
     val canAddNewItem = viewModel.hasPermission(AppModule.NEW_ITEMS, PermissionAction.ADD)
     val canAddStock = viewModel.hasPermission(AppModule.BOTTLE_STOCK, PermissionAction.ADD) ||
@@ -196,7 +199,9 @@ fun InventoryScreen(
                     StockCostSubTab.COSTING -> {
                         CostingSubTab(
                             viewModel = viewModel,
-                            isAdmin = canViewCosting
+                            isAdmin = canViewCosting,
+                            canEditCosting = canEditCosting,
+                            canDeleteCosting = canDeleteCosting
                         )
                     }
                 }
